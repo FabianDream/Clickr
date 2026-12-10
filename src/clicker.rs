@@ -333,7 +333,9 @@ pub struct WaitableTimer {
 #[cfg(not(target_os = "windows"))]
 impl WaitableTimer {
     pub fn new() -> Self {
-        Self { is_high_res: true }
+        // POSIX Condvar::wait_timeout typically oversleeps by ~0.3-0.8ms (especially on VMs),
+        // so use the 1ms safety margin to wake slightly before the target timestamp.
+        Self { is_high_res: false }
     }
 }
 
@@ -1108,17 +1110,19 @@ fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &C
 #[inline]
 fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
     if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
-        if let Some(cg_key) = crate::keys::vk_to_cg_keycode(config.hotkey as u16) {
-            let key_down = unsafe {
+        let key_down = if let Some(cg_key) = crate::keys::vk_to_cg_keycode(config.hotkey as u16) {
+            unsafe {
                 crate::macos::cg::CGEventSourceKeyState(
                     crate::macos::cg::K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE,
                     cg_key,
                 )
-            };
-            if !key_down {
-                notify_ui_stopped(hwnd_raw, signal);
-                return true;
             }
+        } else {
+            false
+        };
+        if !key_down {
+            notify_ui_stopped(hwnd_raw, signal);
+            return true;
         }
     }
     false
