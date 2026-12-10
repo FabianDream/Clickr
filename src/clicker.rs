@@ -946,17 +946,196 @@ pub fn simulate_click_responsive(
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+thread_local! {
+    static LINUX_WORKER_DPY: std::cell::RefCell<Option<crate::linux::x11::XDisplayGuard>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "linux")]
+fn with_worker_display<R>(f: impl FnOnce(*mut crate::linux::x11::Display) -> R) -> Option<R> {
+    LINUX_WORKER_DPY.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        if borrow.is_none() {
+            *borrow = crate::linux::x11::XDisplayGuard::open();
+        }
+        borrow.as_ref().map(|g| f(g.0))
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+fn move_cursor_to(x: i32, y: i32) {
+    let _ = with_worker_display(|dpy| unsafe {
+        crate::linux::x11::XTestFakeMotionEvent(dpy, -1, x, y, 0);
+        crate::linux::x11::XFlush(dpy);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn post_linux_mouse_btn(
+    dpy: *mut crate::linux::x11::Display,
+    x11_btn: u32,
+    is_press: bool,
+) {
+    crate::linux::x11::XTestFakeButtonEvent(dpy, x11_btn, if is_press { 1 } else { 0 }, 0);
+    crate::linux::x11::XFlush(dpy);
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn post_linux_key(
+    dpy: *mut crate::linux::x11::Display,
+    keycode: u32,
+    is_press: bool,
+) {
+    crate::linux::x11::XTestFakeKeyEvent(dpy, keycode, if is_press { 1 } else { 0 }, 0);
+    crate::linux::x11::XFlush(dpy);
+}
+
+#[cfg(target_os = "linux")]
+fn vk_to_x11_keycode(dpy: *mut crate::linux::x11::Display, vk: u16) -> Option<u32> {
+    let sym = crate::keys::vk_to_keysym(vk)?;
+    let kc = unsafe { crate::linux::x11::XKeysymToKeycode(dpy, sym) };
+    if kc == 0 { None } else { Some(kc as u32) }
+}
+
+#[cfg(target_os = "linux")]
+pub fn press_target_down(target: ClickTarget) {
+    let _ = with_worker_display(|dpy| match target {
+        ClickTarget::Mouse(btn, _) => unsafe {
+            post_linux_mouse_btn(dpy, crate::linux::x11::x11_mouse_button(btn), true);
+        },
+        ClickTarget::Keyboard(vk, _) => {
+            if let Some(kc) = vk_to_x11_keycode(dpy, vk) {
+                unsafe {
+                    post_linux_key(dpy, kc, true);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub fn release_target(target: ClickTarget) {
+    let _ = with_worker_display(|dpy| match target {
+        ClickTarget::Mouse(btn, _) => unsafe {
+            post_linux_mouse_btn(dpy, crate::linux::x11::x11_mouse_button(btn), false);
+        },
+        ClickTarget::Keyboard(vk, _) => {
+            if let Some(kc) = vk_to_x11_keycode(dpy, vk) {
+                unsafe {
+                    post_linux_key(dpy, kc, false);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn simulate_mouse_click_linux(
+    dpy: *mut crate::linux::x11::Display,
+    x11_btn: u32,
+    click_type: ClickType,
+    signal: Option<&WorkerSignal>,
+) {
+    unsafe {
+        match click_type {
+            ClickType::Single => {
+                post_linux_mouse_btn(dpy, x11_btn, true);
+                post_linux_mouse_btn(dpy, x11_btn, false);
+            }
+            ClickType::Double => {
+                post_linux_mouse_btn(dpy, x11_btn, true);
+                post_linux_mouse_btn(dpy, x11_btn, false);
+                if !wait_responsive(Duration::from_millis(15), signal, None) {
+                    return;
+                }
+                post_linux_mouse_btn(dpy, x11_btn, true);
+                post_linux_mouse_btn(dpy, x11_btn, false);
+            }
+            ClickType::Hold => {
+                post_linux_mouse_btn(dpy, x11_btn, true);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn simulate_keyboard_click_linux(
+    dpy: *mut crate::linux::x11::Display,
+    kc: u32,
+    click_type: ClickType,
+    hold_duration: Duration,
+    signal: Option<&WorkerSignal>,
+) {
+    unsafe {
+        match click_type {
+            ClickType::Single => {
+                post_linux_key(dpy, kc, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_linux_key(dpy, kc, false);
+            }
+            ClickType::Double => {
+                post_linux_key(dpy, kc, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_linux_key(dpy, kc, false);
+                if !wait_responsive(Duration::from_millis(15), signal, None) {
+                    return;
+                }
+                post_linux_key(dpy, kc, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_linux_key(dpy, kc, false);
+            }
+            ClickType::Hold => {
+                post_linux_key(dpy, kc, true);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn simulate_click_responsive(
+    target: ClickTarget,
+    hold_duration: Duration,
+    signal: Option<&WorkerSignal>,
+) {
+    let handled = with_worker_display(|dpy| match target {
+        ClickTarget::Mouse(btn, click_type) => {
+            simulate_mouse_click_linux(dpy, crate::linux::x11::x11_mouse_button(btn), click_type, signal);
+        }
+        ClickTarget::Keyboard(vk, click_type) => {
+            if let Some(kc) = vk_to_x11_keycode(dpy, vk) {
+                simulate_keyboard_click_linux(dpy, kc, click_type, hold_duration, signal);
+            } else if hold_duration > Duration::ZERO {
+                let _ = wait_responsive(hold_duration, signal, None);
+            }
+        }
+    })
+    .is_some();
+
+    if !handled && hold_duration > Duration::ZERO {
+        let _ = wait_responsive(hold_duration, signal, None);
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 #[inline]
 fn move_cursor_to(_x: i32, _y: i32) {}
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn press_target_down(_target: ClickTarget) {}
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn release_target(_target: ClickTarget) {}
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn simulate_click_responsive(
     _target: ClickTarget,
     hold_duration: Duration,
@@ -1065,6 +1244,52 @@ pub fn run_worker_loop(
     });
 }
 
+#[cfg(target_os = "linux")]
+pub fn run_worker_loop(
+    hwnd_raw: isize,
+    signal: Arc<WorkerSignal>,
+    config: ClickerConfig,
+) {
+    let hold_duration = calculate_key_hold_duration(config.interval);
+    let sig = signal.clone();
+
+    enum PrecomputedLinux {
+        Mouse(u32, ClickType),
+        Keyboard(u32, ClickType),
+        HoldOnly,
+    }
+
+    let precomputed = with_worker_display(|dpy| match config.target {
+        ClickTarget::Mouse(_, ClickType::Hold) | ClickTarget::Keyboard(_, ClickType::Hold) => {
+            PrecomputedLinux::HoldOnly
+        }
+        ClickTarget::Mouse(btn, click_type) => {
+            PrecomputedLinux::Mouse(crate::linux::x11::x11_mouse_button(btn), click_type)
+        }
+        ClickTarget::Keyboard(vk, click_type) => match vk_to_x11_keycode(dpy, vk) {
+            Some(kc) => PrecomputedLinux::Keyboard(kc, click_type),
+            None => PrecomputedLinux::HoldOnly,
+        },
+    })
+    .unwrap_or(PrecomputedLinux::HoldOnly);
+
+    run_worker_loop_internal_with_timer(hwnd_raw, signal, config, move |_, _| {
+        let _ = with_worker_display(|dpy| match precomputed {
+            PrecomputedLinux::Mouse(x11_btn, click_type) => {
+                simulate_mouse_click_linux(dpy, x11_btn, click_type, Some(&sig));
+            }
+            PrecomputedLinux::Keyboard(kc, click_type) => {
+                simulate_keyboard_click_linux(dpy, kc, click_type, hold_duration, Some(&sig));
+            }
+            PrecomputedLinux::HoldOnly => {}
+        });
+    });
+
+    LINUX_WORKER_DPY.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
 #[cfg(target_os = "windows")]
 #[inline]
 fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
@@ -1087,7 +1312,16 @@ fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[inline]
+fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
+    signal.stop();
+    if hwnd_raw != 0 {
+        crate::linux::app::notify_worker_stopped();
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 #[inline]
 fn notify_ui_stopped(_hwnd_raw: isize, signal: &WorkerSignal) {
     signal.stop();
@@ -1128,7 +1362,23 @@ fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &C
     false
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[inline]
+fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
+    if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
+        let key_down = with_worker_display(|dpy| {
+            crate::linux::x11::is_key_down_x11(dpy, config.hotkey as u16)
+        })
+        .unwrap_or(false);
+        if !key_down {
+            notify_ui_stopped(hwnd_raw, signal);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 #[inline]
 fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
     if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
@@ -1208,7 +1458,45 @@ fn should_skip_self_click(hwnd_raw: isize, config: &ClickerConfig) -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[inline]
+fn should_skip_self_click(hwnd_raw: isize, config: &ClickerConfig) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let our_win = hwnd_raw as crate::linux::x11::Window;
+    match config.target {
+        ClickTarget::Mouse(_, _) => {
+            let pt_opt = match config.location {
+                MouseLocation::Specific(x, y) => Some((x, y)),
+                MouseLocation::Current => {
+                    with_worker_display(|dpy| crate::linux::x11::query_pointer_root(dpy).map(|(x, y, _)| (x, y)))
+                        .flatten()
+                }
+            };
+            let Some((px, py)) = pt_opt else {
+                return false;
+            };
+
+            let left = WINDOW_RECT_LEFT.load(Ordering::Relaxed);
+            let top = WINDOW_RECT_TOP.load(Ordering::Relaxed);
+            let right = WINDOW_RECT_RIGHT.load(Ordering::Relaxed);
+            let bottom = WINDOW_RECT_BOTTOM.load(Ordering::Relaxed);
+
+            if px >= left && px < right && py >= top && py < bottom {
+                with_worker_display(|dpy| {
+                    crate::linux::x11::is_window_topmost_at_point(dpy, our_win, px, py)
+                })
+                .unwrap_or(false)
+            } else {
+                false
+            }
+        }
+        ClickTarget::Keyboard(_, _) => APP_IS_ACTIVE.load(Ordering::Acquire),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 #[inline]
 fn should_skip_self_click(_hwnd_raw: isize, _config: &ClickerConfig) -> bool {
     false
@@ -1354,7 +1642,12 @@ fn run_worker_loop_internal_with_timer<F: FnMut(ClickTarget, &WaitableTimer)>(
             let _ = timer.is_high_res;
             (Duration::from_micros(3000), Duration::from_micros(2500))
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let (spin_threshold, timer_margin) = {
+            let _ = timer.is_high_res;
+            (Duration::from_micros(2500), Duration::from_micros(2000))
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let (spin_threshold, timer_margin) = if timer.is_high_res {
             (Duration::from_micros(250), Duration::from_micros(150))
         } else {

@@ -406,5 +406,18 @@ fn main() {
                 let _ = std::fs::write(&target_icns, icns_bytes);
             }
         }
+    } else if target_os == "linux" {
+        let out_dir = std::env::var("OUT_DIR").unwrap();
+        for size in [32usize, 64] {
+            let pixels = render_icon_pixels(size);
+            let mut raw = Vec::with_capacity(pixels.len() * 4);
+            for argb in pixels {
+                raw.extend_from_slice(&argb.to_le_bytes());
+            }
+            let out_path = format!("{}/icon_{}.argb", out_dir.replace('\\', "/"), size);
+            if std::fs::read(&out_path).ok().as_deref() != Some(raw.as_slice()) {
+                std::fs::write(&out_path, &raw).unwrap();
+            }
+        }
     }
 }

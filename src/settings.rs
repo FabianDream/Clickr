@@ -75,6 +75,21 @@ fn get_config_path() -> &'static std::path::Path {
                 return dir.join("settings.ini");
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.trim().is_empty() {
+                    let dir = PathBuf::from(xdg).join("Clickr");
+                    let _ = fs::create_dir_all(&dir);
+                    return dir.join("settings.ini");
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                let dir = PathBuf::from(home).join(".config").join("Clickr");
+                let _ = fs::create_dir_all(&dir);
+                return dir.join("settings.ini");
+            }
+        }
         PathBuf::from("clickr_settings.ini")
     })
 }

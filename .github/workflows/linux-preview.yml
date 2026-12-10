@@ -1,0 +1,42 @@
+name: Linux Preview Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'linux-*'
+
+jobs:
+  build-linux-preview:
+    name: Build & Test Linux x86_64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install X11 development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxtst-dev libxi-dev libxft-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build Linux binary
+        run: cargo build --release
+
+      - name: Stage Linux preview binary
+        run: |
+          cp target/release/clickr Clickr-Linux-x86_64
+          chmod +x Clickr-Linux-x86_64
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clickr-Linux-Preview
+          path: Clickr-Linux-x86_64
+          retention-days: 7

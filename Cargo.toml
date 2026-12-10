@@ -4,7 +4,7 @@ version = "1.1.7"
 edition = "2021"
 authors = ["Fabian"]
 license = "MIT"
-description = "Ultra-lightweight native Windows & macOS autoclicker built in Rust"
+description = "Ultra-lightweight native Windows, macOS & Linux autoclicker built in Rust"
 repository = "https://github.com/FabianDream/Clickr"
 
 [target.'cfg(target_os = "windows")'.dependencies]

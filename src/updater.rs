@@ -274,14 +274,19 @@ pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Download contents of a URL over HTTPS on macOS using system `/usr/bin/curl`,
+/// Download contents of a URL over HTTPS on macOS/Linux using system `curl`,
 /// avoiding any resident TLS/HTTP libraries in Clickr's own memory space.
 #[cfg(not(target_os = "windows"))]
 pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") {
         return Err("Only HTTPS URLs are supported".to_string());
     }
-    let output = std::process::Command::new("/usr/bin/curl")
+    #[cfg(target_os = "macos")]
+    let curl_cmd = "/usr/bin/curl";
+    #[cfg(not(target_os = "macos"))]
+    let curl_cmd = "curl";
+
+    let output = std::process::Command::new(curl_cmd)
         .args(["-fsSL", "--max-time", "30", "-A", "Clickr-AutoUpdater", url])
         .output()
         .map_err(|e| format!("Failed to invoke curl: {}", e))?;
@@ -437,7 +442,19 @@ pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
     {
         parse_release_json_for_asset(json, "Clickr-macOS.zip", ".zip")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        parse_release_json_for_asset(json, "Clickr-Linux-x86_64", "-Linux-")
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        parse_release_json_for_asset(json, "Clickr-Linux-aarch64", "-Linux-")
+    }
+    #[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        parse_release_json_for_asset(json, "Clickr-Linux", "-Linux-")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         parse_release_json_for_asset(json, "Clickr.exe", ".exe")
     }
@@ -510,6 +527,11 @@ pub fn is_valid_macho(bytes: &[u8]) -> bool {
             | 0xCAFE_BABF // FAT_MAGIC_64
             | 0xBFBA_FECA // FAT_CIGAM_64
     )
+}
+
+/// Verify that a byte slice begins with a valid ELF executable header (`\x7fELF`).
+pub fn is_valid_elf(bytes: &[u8]) -> bool {
+    bytes.get(0..4) == Some(b"\x7fELF")
 }
 
 fn old_exe_path(current_exe: &Path) -> PathBuf {
@@ -809,7 +831,77 @@ pub fn cleanup_old_version() {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn download_update(url: &str) -> Result<PathBuf, String> {
+    let bytes = http_get(url)?;
+    if bytes.len() < 50_000 || !is_valid_elf(&bytes) {
+        return Err("Downloaded Linux binary appears invalid or incomplete".to_string());
+    }
+
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            let staged = dir.join(".clickr_update.tmp");
+            if std::fs::write(&staged, &bytes).is_ok() {
+                return Ok(staged);
+            }
+        }
+    }
+
+    let temp_file = std::env::temp_dir().join("clickr_update_linux");
+    std::fs::write(&temp_file, &bytes)
+        .map_err(|e| format!("Failed to write update binary to temporary storage: {}", e))?;
+    Ok(temp_file)
+}
+
+#[cfg(target_os = "linux")]
+pub fn apply_update(new_binary_path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate current executable path: {}", e))?;
+    let old_exe = old_exe_path(&current_exe);
+    let _ = std::fs::remove_file(&old_exe);
+
+    std::fs::rename(&current_exe, &old_exe).map_err(|e| {
+        let _ = std::fs::remove_file(new_binary_path);
+        format!("Failed to move running binary to backup: {}", e)
+    })?;
+
+    if std::fs::rename(new_binary_path, &current_exe).is_err() {
+        if let Err(copy_err) = std::fs::copy(new_binary_path, &current_exe) {
+            let _ = std::fs::rename(&old_exe, &current_exe);
+            let _ = std::fs::remove_file(new_binary_path);
+            return Err(format!("Failed to install new binary: {}", copy_err));
+        }
+        let _ = std::fs::remove_file(new_binary_path);
+    }
+
+    if let Ok(meta) = std::fs::metadata(&current_exe) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = std::fs::set_permissions(&current_exe, perms);
+    }
+
+    let mut cmd = std::process::Command::new(&current_exe);
+    if let Some(dir) = current_exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to restart Clickr after update: {}", e))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn cleanup_old_version() {
+    if let Ok(current_exe) = std::env::current_exe() {
+        let old_exe = old_exe_path(&current_exe);
+        if old_exe.exists() {
+            let _ = std::fs::remove_file(&old_exe);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn cleanup_old_version() {}
 
 #[cfg(test)]
@@ -891,6 +983,29 @@ mod tests {
         assert_eq!(mac.tag, "v1.2.0");
         assert_eq!(mac.version, "1.2.0");
         assert!(mac.download_url.ends_with("Clickr-macOS.zip"));
+    }
+
+    #[test]
+    fn test_parse_release_json_linux() {
+        let json = r#"{
+            "tag_name": "v1.2.0",
+            "assets": [
+                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr.exe"},
+                {"name": "Clickr-macOS.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-macOS.zip"},
+                {"name": "Clickr-Linux-x86_64", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-Linux-x86_64"}
+            ]
+        }"#;
+        let lin = parse_release_json_for_asset(json, "Clickr-Linux-x86_64", "-Linux-").unwrap();
+        assert_eq!(lin.tag, "v1.2.0");
+        assert_eq!(lin.version, "1.2.0");
+        assert!(lin.download_url.ends_with("Clickr-Linux-x86_64"));
+    }
+
+    #[test]
+    fn test_is_valid_elf() {
+        assert!(is_valid_elf(b"\x7fELF\x02\x01\x01\x00"));
+        assert!(!is_valid_elf(b"MZ\x90\x00"));
+        assert!(!is_valid_elf(&[0x7f, b'E']));
     }
 
     #[test]

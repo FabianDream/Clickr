@@ -175,9 +175,45 @@ jobs:
             Clickr-macOS.zip
             Clickr-macOS.dmg
 
+  build-linux:
+    name: Build Linux Release
+    needs: prepare
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install X11 development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxtst-dev libxi-dev libxft-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build Linux binary
+        run: cargo build --release
+
+      - name: Stage Linux asset
+        run: |
+          cp target/release/clickr Clickr-Linux-x86_64
+          chmod +x Clickr-Linux-x86_64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clickr-Linux
+          path: Clickr-Linux-x86_64
+
   publish:
     name: Publish GitHub Release
-    needs: [prepare, build-windows, build-macos]
+    needs: [prepare, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
 
     steps:
@@ -197,7 +233,8 @@ jobs:
           $assets = @(
             "artifacts/Clickr.exe",
             "artifacts/Clickr-macOS.dmg",
-            "artifacts/Clickr-macOS.zip"
+            "artifacts/Clickr-macOS.zip",
+            "artifacts/Clickr-Linux-x86_64"
           )
 
           $exists = gh release view $env:TAG --json id -q ".id" 2>$null

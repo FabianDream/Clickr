@@ -5,6 +5,8 @@ pub mod hotkeys;
 pub mod keys;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod settings;
 pub mod ui;
 pub mod updater;
@@ -12,6 +14,11 @@ pub mod updater;
 #[cfg(target_os = "macos")]
 fn main() {
     macos::app::run();
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    linux::app::run();
 }
 
 #[cfg(target_os = "windows")]
@@ -1248,8 +1255,8 @@ fn main() {
     win32_app::main();
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("Clickr supports Windows and macOS.");
+    eprintln!("Clickr supports Windows, macOS, and Linux.");
 }
 

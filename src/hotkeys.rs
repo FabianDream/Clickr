@@ -629,7 +629,87 @@ pub use macos_tap::{
     stop_rebind, teardown_event_tap, unregister_hotkey as unregister_start_stop_hotkey,
 };
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod linux_hooks {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    static REGISTERED_HOTKEY: AtomicU32 = AtomicU32::new(0);
+
+    pub fn register_hotkey(vk: u32) -> bool {
+        REGISTERED_HOTKEY.store(vk, Ordering::Release);
+        crate::linux::app::notify_hotkey_changed(vk);
+        true
+    }
+
+    pub fn unregister_hotkey() {
+        REGISTERED_HOTKEY.store(0, Ordering::Release);
+        crate::linux::app::notify_hotkey_changed(0);
+    }
+
+    pub fn start_rebind(target: RebindTarget) {
+        REBIND_TARGET.store(target as u32, Ordering::Release);
+        crate::linux::app::notify_rebind_changed(target);
+    }
+
+    pub fn start_pick_location() {
+        REBIND_TARGET.store(RebindTarget::PickLocation as u32, Ordering::Release);
+        crate::linux::app::notify_rebind_changed(RebindTarget::PickLocation);
+    }
+
+    pub fn stop_rebind() {
+        REBIND_TARGET.store(0, Ordering::Release);
+        crate::linux::app::notify_rebind_changed(RebindTarget::None);
+    }
+
+    pub fn start_mouse_hold_monitor(btn: u32, signal: Arc<WorkerSignal>) {
+        stop_mouse_hold_monitor();
+        MOUSE_MONITOR_BTN.store(btn, Ordering::Release);
+        if let Ok(mut sig) = MOUSE_MONITOR_SIGNAL.lock() {
+            *sig = Some(signal);
+        }
+        MOUSE_MONITOR_ACTIVE.store(true, Ordering::Release);
+        crate::linux::app::notify_mouse_monitor_changed();
+    }
+
+    pub fn stop_mouse_hold_monitor() {
+        MOUSE_MONITOR_ACTIVE.store(false, Ordering::Release);
+        crate::clicker::set_physical_mouse_down(false);
+        crate::linux::app::notify_mouse_monitor_changed();
+        if let Ok(mut sig) = MOUSE_MONITOR_SIGNAL.lock() {
+            if let Some(signal) = sig.take() {
+                signal.notify();
+            }
+        }
+    }
+
+    pub fn is_mouse_monitor_active() -> bool {
+        MOUSE_MONITOR_ACTIVE.load(Ordering::Acquire)
+    }
+
+    pub fn monitored_mouse_button() -> u32 {
+        MOUSE_MONITOR_BTN.load(Ordering::Acquire)
+    }
+
+    pub fn notify_mouse_monitor_state(is_down: bool) {
+        crate::clicker::set_physical_mouse_down(is_down);
+        if let Ok(guard) = MOUSE_MONITOR_SIGNAL.lock() {
+            if let Some(sig) = guard.as_ref() {
+                sig.notify();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_hooks::{
+    is_mouse_monitor_active, monitored_mouse_button, notify_mouse_monitor_state,
+    register_hotkey as register_start_stop_hotkey, start_mouse_hold_monitor, start_pick_location,
+    start_rebind, stop_mouse_hold_monitor, stop_rebind,
+    unregister_hotkey as unregister_start_stop_hotkey,
+};
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn start_mouse_hold_monitor(btn: u32, signal: Arc<WorkerSignal>) {
     MOUSE_MONITOR_BTN.store(btn, Ordering::Release);
     if let Ok(mut sig) = MOUSE_MONITOR_SIGNAL.lock() {
@@ -639,7 +719,7 @@ pub fn start_mouse_hold_monitor(btn: u32, signal: Arc<WorkerSignal>) {
     crate::clicker::set_physical_mouse_down(false);
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn stop_mouse_hold_monitor() {
     MOUSE_MONITOR_ACTIVE.store(false, Ordering::Release);
     crate::clicker::set_physical_mouse_down(false);

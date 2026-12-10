@@ -421,6 +421,143 @@ pub fn vk_to_cg_keycode(vk: u16) -> Option<u16> {
     Some(code)
 }
 
+/// Convert an X11 KeySym (`XK_*`) into a canonical VK code.
+/// Returns `0` for unmapped keysyms.
+pub fn keysym_to_vk(keysym: u64) -> u32 {
+    let vk: u16 = match keysym {
+        // Letters (lowercase & uppercase -> canonical uppercase ASCII VK)
+        0x0061..=0x007A => (keysym - 0x0061 + 0x41) as u16,
+        0x0041..=0x005A => keysym as u16,
+
+        // Digits
+        0x0030..=0x0039 => keysym as u16,
+
+        // Function keys F1..=F24
+        0xFFBE..=0xFFD5 => (keysym - 0xFFBE + VK_F1 as u64) as u16,
+
+        // Special keys
+        0xFF08 => VK_BACK,
+        0xFF09 => VK_TAB,
+        0xFF0D => VK_RETURN,
+        0xFF1B => VK_ESCAPE,
+        0x0020 => VK_SPACE,
+        0xFFFF => VK_DELETE,
+        0xFF63 => VK_INSERT,
+        0xFF50 => VK_HOME,
+        0xFF51 => VK_LEFT,
+        0xFF52 => VK_UP,
+        0xFF53 => VK_RIGHT,
+        0xFF54 => VK_DOWN,
+        0xFF55 => VK_PRIOR,
+        0xFF56 => VK_NEXT,
+        0xFF57 => VK_END,
+        0xFFE5 => VK_CAPITAL,
+        0xFF7F => VK_NUMLOCK,
+
+        // Numpad
+        0xFFB0..=0xFFB9 => (keysym - 0xFFB0 + VK_NUMPAD0 as u64) as u16,
+        0xFFAA => VK_MULTIPLY,
+        0xFFAB => VK_ADD,
+        0xFFAD => VK_SUBTRACT,
+        0xFFAE => VK_DECIMAL,
+        0xFFAF => VK_DIVIDE,
+        0xFF8D => VK_RETURN,
+
+        // Punctuation
+        0x003B => VK_OEM_1,
+        0x003D => VK_OEM_PLUS,
+        0x002C => VK_OEM_COMMA,
+        0x002D => VK_OEM_MINUS,
+        0x002E => VK_OEM_PERIOD,
+        0x002F => VK_OEM_2,
+        0x0060 => VK_OEM_3,
+        0x005B => VK_OEM_4,
+        0x005C => VK_OEM_5,
+        0x005D => VK_OEM_6,
+        0x0027 => VK_OEM_7,
+
+        // Modifiers
+        0xFFE1 => VK_LSHIFT,
+        0xFFE2 => VK_RSHIFT,
+        0xFFE3 => VK_LCONTROL,
+        0xFFE4 => VK_RCONTROL,
+        0xFFE9 => VK_LMENU,
+        0xFFEA => VK_RMENU,
+        0xFFEB => VK_LWIN,
+        0xFFEC => VK_RWIN,
+
+        _ => 0,
+    };
+    vk as u32
+}
+
+/// Convert a canonical VK code into an X11 KeySym (`XK_*`).
+pub fn vk_to_keysym(vk: u16) -> Option<u64> {
+    let sym = match vk {
+        // Letters (use lowercase XK_a..XK_z so XKeysymToKeycode maps directly without Shift)
+        0x41..=0x5A => (vk - 0x41 + 0x0061) as u64,
+
+        // Digits
+        0x30..=0x39 => vk as u64,
+
+        // Function keys F1..=F24
+        VK_F1..=VK_F24 => (vk - VK_F1) as u64 + 0xFFBE,
+
+        // Special keys
+        VK_BACK => 0xFF08,
+        VK_TAB => 0xFF09,
+        VK_RETURN => 0xFF0D,
+        VK_ESCAPE => 0xFF1B,
+        VK_SPACE => 0x0020,
+        VK_DELETE => 0xFFFF,
+        VK_INSERT => 0xFF63,
+        VK_HOME => 0xFF50,
+        VK_LEFT => 0xFF51,
+        VK_UP => 0xFF52,
+        VK_RIGHT => 0xFF53,
+        VK_DOWN => 0xFF54,
+        VK_PRIOR => 0xFF55,
+        VK_NEXT => 0xFF56,
+        VK_END => 0xFF57,
+        VK_CAPITAL => 0xFFE5,
+        VK_NUMLOCK => 0xFF7F,
+
+        // Numpad
+        VK_NUMPAD0..=VK_NUMPAD9 => (vk - VK_NUMPAD0) as u64 + 0xFFB0,
+        VK_MULTIPLY => 0xFFAA,
+        VK_ADD => 0xFFAB,
+        VK_SUBTRACT => 0xFFAD,
+        VK_DECIMAL => 0xFFAE,
+        VK_DIVIDE => 0xFFAF,
+
+        // Punctuation
+        VK_OEM_1 => 0x003B,
+        VK_OEM_PLUS => 0x003D,
+        VK_OEM_COMMA => 0x002C,
+        VK_OEM_MINUS => 0x002D,
+        VK_OEM_PERIOD => 0x002E,
+        VK_OEM_2 => 0x002F,
+        VK_OEM_3 => 0x0060,
+        VK_OEM_4 => 0x005B,
+        VK_OEM_5 => 0x005C,
+        VK_OEM_6 => 0x005D,
+        VK_OEM_7 => 0x0027,
+
+        // Modifiers
+        VK_SHIFT | VK_LSHIFT => 0xFFE1,
+        VK_RSHIFT => 0xFFE2,
+        VK_CONTROL | VK_LCONTROL => 0xFFE3,
+        VK_RCONTROL => 0xFFE4,
+        VK_MENU | VK_LMENU => 0xFFE9,
+        VK_RMENU => 0xFFEA,
+        VK_LWIN => 0xFFEB,
+        VK_RWIN => 0xFFEC,
+
+        _ => return None,
+    };
+    Some(sym)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +616,39 @@ mod tests {
         assert!(is_lone_modifier(VK_MENU as u32));
         assert!(!is_lone_modifier(VK_SPACE as u32));
         assert!(!is_lone_modifier(VK_F6 as u32));
+    }
+
+    #[test]
+    fn test_vk_keysym_roundtrip_all_categories() {
+        for vk in VK_F1..=VK_F24 {
+            let sym = vk_to_keysym(vk).expect("F-key should map to X11 keysym");
+            assert_eq!(keysym_to_vk(sym), vk as u32);
+        }
+        for vk in (b'A' as u16)..=(b'Z' as u16) {
+            let sym = vk_to_keysym(vk).expect("Letter should map to X11 keysym");
+            assert_eq!(keysym_to_vk(sym), vk as u32);
+            // Uppercase keysym should also map to canonical VK
+            assert_eq!(keysym_to_vk(vk as u64), vk as u32);
+        }
+        for vk in (b'0' as u16)..=(b'9' as u16) {
+            let sym = vk_to_keysym(vk).expect("Digit should map to X11 keysym");
+            assert_eq!(keysym_to_vk(sym), vk as u32);
+        }
+        let others = [
+            VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE, VK_DELETE, VK_INSERT,
+            VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_PRIOR, VK_NEXT, VK_END,
+            VK_CAPITAL, VK_NUMLOCK,
+            VK_NUMPAD0, VK_NUMPAD5, VK_NUMPAD9, VK_MULTIPLY, VK_ADD, VK_SUBTRACT,
+            VK_DECIMAL, VK_DIVIDE,
+            VK_OEM_1, VK_OEM_PLUS, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+            VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
+            VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
+            VK_LWIN, VK_RWIN,
+        ];
+        for vk in others {
+            let sym = vk_to_keysym(vk).expect("Key should map to X11 keysym");
+            assert_eq!(keysym_to_vk(sym), vk as u32, "Roundtrip failed for 0x{:X}", vk);
+        }
+        assert_eq!(keysym_to_vk(0xFF8D), VK_RETURN as u32); // XK_KP_Enter
     }
 }
