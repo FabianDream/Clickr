@@ -635,6 +635,13 @@ extern "C" {
     pub fn XFree(data: *mut c_void) -> c_int;
     pub fn XGetEventData(display: *mut Display, cookie: *mut XGenericEventCookie) -> Bool;
     pub fn XFreeEventData(display: *mut Display, cookie: *mut XGenericEventCookie);
+    pub fn XQueryExtension(
+        display: *mut Display,
+        name: *const c_char,
+        major_opcode_return: *mut c_int,
+        first_event_return: *mut c_int,
+        first_error_return: *mut c_int,
+    ) -> Bool;
 }
 
 #[link(name = "Xtst")]
@@ -662,7 +669,7 @@ extern "C" {
 
 #[link(name = "Xi")]
 extern "C" {
-    pub fn XIQueryExtension(
+    pub fn XIQueryVersion(
         dpy: *mut Display,
         major_version_inout: *mut c_int,
         minor_version_inout: *mut c_int,

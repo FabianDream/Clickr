@@ -1100,21 +1100,10 @@ fn init_xinput2(dpy: *mut Display, root: Window) -> (Option<i32>, Option<i32>) {
         let mut ev_base: c_int = 0;
         let mut err_base: c_int = 0;
         let ext_name = b"XInputExtension\0";
-        // Query extension opcode via XQueryExtension? XIQueryExtension queries version directly:
         let mut major: c_int = 2;
         let mut minor: c_int = 0;
-        if XIQueryExtension(dpy, &mut major, &mut minor) != 0 {
+        if XIQueryVersion(dpy, &mut major, &mut minor) != 0 {
             return (None, None);
-        }
-        // Obtain extension opcode via XInitExtension / XQueryExtension
-        extern "C" {
-            fn XQueryExtension(
-                display: *mut Display,
-                name: *const c_char,
-                major_opcode_return: *mut c_int,
-                first_event_return: *mut c_int,
-                first_error_return: *mut c_int,
-            ) -> Bool;
         }
         if XQueryExtension(
             dpy,
