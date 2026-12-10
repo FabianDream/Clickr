@@ -1347,7 +1347,14 @@ fn run_worker_loop_internal_with_timer<F: FnMut(ClickTarget, &WaitableTimer)>(
         }
 
         // 3. Low-CPU Hybrid Wait for remaining time:
-        //    High-res waitable timer sleeps until ~150us before target; legacy timer falls back to 1ms margin.
+        //    Windows high-res waitable timer sleeps until ~150us before target (1ms legacy fallback).
+        //    macOS pthread_cond_timedwait has ~1-2ms kernel/VM coalescing slack, so wake ~2.5ms early.
+        #[cfg(target_os = "macos")]
+        let (spin_threshold, timer_margin) = {
+            let _ = timer.is_high_res;
+            (Duration::from_micros(3000), Duration::from_micros(2500))
+        };
+        #[cfg(not(target_os = "macos"))]
         let (spin_threshold, timer_margin) = if timer.is_high_res {
             (Duration::from_micros(250), Duration::from_micros(150))
         } else {
