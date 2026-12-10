@@ -1,0 +1,38 @@
+name: macOS Preview Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'macos-*'
+
+jobs:
+  build-macos-preview:
+    name: Build & Test macOS Universal
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Rust (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Bundle Universal Clickr.app, ZIP & DMG
+        run: |
+          chmod +x scripts/bundle_macos.sh
+          ./scripts/bundle_macos.sh --universal
+
+      - name: Upload preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clickr-macOS-Preview
+          path: |
+            Clickr-macOS.zip
+            Clickr-macOS.dmg
+          retention-days: 7

@@ -1,6 +1,6 @@
 fn render_icon_pixels(size: usize) -> Vec<u32> {
     let mut pixels = vec![0u32; size * size];
-    let ss = 4;
+    let ss = if size >= 128 { 2 } else { 4 };
     let inv_ss2 = 1.0 / (ss * ss) as f32;
 
     let s = size as f32;
@@ -224,11 +224,144 @@ fn generate_app_ico(path: &str) {
     }
 }
 
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let crc = crc32_ieee(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+/// Minimal pure-Rust uncompressed RGBA PNG encoder (stored DEFLATE blocks).
+fn encode_rgba_png(size: usize, pixels: &[u32]) -> Vec<u8> {
+    let row_len = 1 + size * 4;
+    let mut raw = Vec::with_capacity(row_len * size);
+    for y in 0..size {
+        raw.push(0); // PNG filter type 0 (None)
+        for x in 0..size {
+            let argb = pixels[y * size + x];
+            let a = ((argb >> 24) & 0xFF) as u8;
+            let r = ((argb >> 16) & 0xFF) as u8;
+            let g = ((argb >> 8) & 0xFF) as u8;
+            let b = (argb & 0xFF) as u8;
+            raw.push(r);
+            raw.push(g);
+            raw.push(b);
+            raw.push(a);
+        }
+    }
+
+    // Wrap raw scanlines in a zlib stream using uncompressed DEFLATE blocks (<= 65535 bytes each)
+    let mut zlib = Vec::with_capacity(raw.len() + 64);
+    zlib.push(0x78);
+    zlib.push(0x01);
+
+    let mut pos = 0;
+    while pos < raw.len() {
+        let chunk_len = (raw.len() - pos).min(65535);
+        let is_final = pos + chunk_len >= raw.len();
+        zlib.push(if is_final { 1 } else { 0 });
+        let len_u16 = chunk_len as u16;
+        let nlen_u16 = !len_u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&nlen_u16.to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(size as u32).to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(6); // color type RGBA
+    ihdr.push(0); // compression
+    ihdr.push(0); // filter
+    ihdr.push(0); // interlace
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn generate_app_icns(icns_path: &str, icon_64_path: &str) {
+    let entries: [(&[u8; 4], usize); 7] = [
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"icp6", 64),
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic13", 256),
+        (b"ic09", 512),
+    ];
+
+    let mut png_by_size: Vec<(usize, Vec<u8>)> = Vec::new();
+    for &(_, size) in &entries {
+        if !png_by_size.iter().any(|(s, _)| *s == size) {
+            let pixels = render_icon_pixels(size);
+            let png = encode_rgba_png(size, &pixels);
+            if size == 64 {
+                if std::fs::read(icon_64_path).ok().as_deref() != Some(png.as_slice()) {
+                    std::fs::write(icon_64_path, &png).unwrap();
+                }
+            }
+            png_by_size.push((size, png));
+        }
+    }
+
+    let mut total_size = 8usize;
+    for &(_, size) in &entries {
+        let png = &png_by_size.iter().find(|(s, _)| *s == size).unwrap().1;
+        total_size += 8 + png.len();
+    }
+
+    let mut icns = Vec::with_capacity(total_size);
+    icns.extend_from_slice(b"icns");
+    icns.extend_from_slice(&(total_size as u32).to_be_bytes());
+    for &(chunk_type, size) in &entries {
+        let png = &png_by_size.iter().find(|(s, _)| *s == size).unwrap().1;
+        icns.extend_from_slice(chunk_type);
+        icns.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
+        icns.extend_from_slice(png);
+    }
+
+    if std::fs::read(icns_path).ok().as_deref() != Some(icns.as_slice()) {
+        std::fs::write(icns_path, &icns).unwrap();
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=app.manifest");
 
-    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "windows" {
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let out_dir = std::env::var("OUT_DIR").unwrap();
 
@@ -256,6 +389,22 @@ fn main() {
 
         if status.success() {
             println!("cargo:rustc-link-arg-bin=clickr={}", obj_path);
+        }
+    } else if target_os == "macos" {
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let out_dir = std::env::var("OUT_DIR").unwrap();
+
+        let out_icns = format!("{}/Clickr.icns", out_dir.replace('\\', "/"));
+        let out_icon64 = format!("{}/icon_64.png", out_dir.replace('\\', "/"));
+        generate_app_icns(&out_icns, &out_icon64);
+
+        let target_dir = format!("{}/target", manifest_dir.replace('\\', "/"));
+        let _ = std::fs::create_dir_all(&target_dir);
+        let target_icns = format!("{}/Clickr.icns", target_dir);
+        if let Ok(icns_bytes) = std::fs::read(&out_icns) {
+            if std::fs::read(&target_icns).ok().as_deref() != Some(icns_bytes.as_slice()) {
+                let _ = std::fs::write(&target_icns, icns_bytes);
+            }
         }
     }
 }

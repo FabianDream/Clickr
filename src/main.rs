@@ -1,11 +1,21 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 pub mod clicker;
 pub mod hotkeys;
+pub mod keys;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod settings;
 pub mod ui;
 pub mod updater;
 
+#[cfg(target_os = "macos")]
+fn main() {
+    macos::app::run();
+}
+
+#[cfg(target_os = "windows")]
+mod win32_app {
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::*;
@@ -16,11 +26,11 @@ use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use clicker::*;
-use hotkeys::*;
-use settings::*;
-use ui::*;
-use updater::{UpdateInfo, UpdateStatus};
+use crate::clicker::*;
+use crate::hotkeys::*;
+use crate::settings::*;
+use crate::ui::*;
+use crate::updater::{self, UpdateInfo, UpdateStatus};
 
 pub const WM_APP_UPDATE_AVAILABLE: u32 = WM_USER + 101;
 pub const WM_APP_UPDATE_NOT_FOUND: u32 = WM_USER + 102;
@@ -1068,7 +1078,7 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-fn main() {
+pub fn main() {
     unsafe {
         // Clean up previous backup binary if an update was just installed
         updater::cleanup_old_version();
@@ -1230,5 +1240,16 @@ fn main() {
 
         DeleteObject(bg_brush);
     }
+}
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    win32_app::main();
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn main() {
+    eprintln!("Clickr supports Windows and macOS.");
 }
 

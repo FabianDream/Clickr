@@ -1,9 +1,8 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F6, VK_SPACE};
-
 use crate::clicker::RateUnit;
+use crate::keys::{VK_F6, VK_SPACE};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppSettings {
@@ -57,13 +56,26 @@ impl Default for AppSettings {
 fn get_config_path() -> &'static std::path::Path {
     static CONFIG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     CONFIG_PATH.get_or_init(|| {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let dir = PathBuf::from(appdata).join("Clickr");
-            let _ = fs::create_dir_all(&dir);
-            dir.join("settings.ini")
-        } else {
-            PathBuf::from("clickr_settings.ini")
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let dir = PathBuf::from(appdata).join("Clickr");
+                let _ = fs::create_dir_all(&dir);
+                return dir.join("settings.ini");
+            }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let dir = PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Clickr");
+                let _ = fs::create_dir_all(&dir);
+                return dir.join("settings.ini");
+            }
+        }
+        PathBuf::from("clickr_settings.ini")
     })
 }
 

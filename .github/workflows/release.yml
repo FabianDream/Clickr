@@ -31,9 +31,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build Windows Release
-    runs-on: windows-latest
+  prepare:
+    name: Prepare Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.versioning.outputs.tag }}
 
     steps:
       - name: Checkout code
@@ -44,6 +46,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Rust
+        if: github.event_name == 'workflow_dispatch'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Determine Version & Tag
@@ -75,7 +78,6 @@ jobs:
                 $patch = 0
                 $newVer = "$major.$minor.$patch"
               } else {
-                # patch
                 $patch++
                 $newVer = "$major.$minor.$patch"
               }
@@ -83,20 +85,16 @@ jobs:
               $newTag = "v$newVer"
               Write-Host "Target version: $newVer ($newTag)"
 
-              # Check if tag already exists
               $existingTag = git tag -l $newTag
               if ($existingTag) {
                 throw "Tag $newTag already exists! If you already released this, choose a different version."
               }
 
-              # Update Cargo.toml
               $newContent = $content -replace '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$newVer`""
               Set-Content -Path Cargo.toml -Value $newContent -NoNewline
 
-              # Sync Cargo.lock
-              cargo check --quiet
+              cargo metadata --format-version 1 > $null
 
-              # Commit and push version bump and tag
               git config user.name "github-actions[bot]"
               git config user.email "github-actions[bot]@users.noreply.github.com"
               git add Cargo.toml Cargo.lock
@@ -116,30 +114,101 @@ jobs:
             Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag" -Encoding utf8
           }
 
-      - name: Build Release Binary
+  build-windows:
+    name: Build Windows Release
+    needs: prepare
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build Windows binary
         run: cargo build --release
 
-      - name: Prepare Binary
+      - name: Stage Windows asset
         run: Copy-Item target\release\clickr.exe Clickr.exe
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clickr-Windows
+          path: Clickr.exe
+
+  build-macos:
+    name: Build macOS Universal Release
+    needs: prepare
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Rust (Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Bundle Universal Clickr.app, ZIP & DMG
+        run: |
+          chmod +x scripts/bundle_macos.sh
+          ./scripts/bundle_macos.sh --universal
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clickr-macOS
+          path: |
+            Clickr-macOS.zip
+            Clickr-macOS.dmg
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build-windows, build-macos]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
 
       - name: Publish Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.versioning.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           CUSTOM_NOTES: ${{ inputs.notes }}
         run: |
-          Write-Host "Publishing release for $env:TAG..."
+          $assets = @(
+            "artifacts/Clickr.exe",
+            "artifacts/Clickr-macOS.dmg",
+            "artifacts/Clickr-macOS.zip"
+          )
 
           $exists = gh release view $env:TAG --json id -q ".id" 2>$null
           if ($exists) {
-            Write-Host "Release $env:TAG already exists. Uploading Clickr.exe..."
-            gh release upload $env:TAG Clickr.exe --clobber
+            Write-Host "Release $env:TAG already exists. Uploading assets..."
+            gh release upload $env:TAG @assets --clobber
           } else {
-            Write-Host "Creating release $env:TAG and uploading Clickr.exe..."
+            Write-Host "Creating release $env:TAG..."
             if ($env:CUSTOM_NOTES -and $env:CUSTOM_NOTES.Trim() -ne "") {
-              gh release create $env:TAG Clickr.exe --title "$env:TAG" --notes "$env:CUSTOM_NOTES"
+              gh release create $env:TAG @assets --title "$env:TAG" --notes "$env:CUSTOM_NOTES"
             } else {
-              gh release create $env:TAG Clickr.exe --title "$env:TAG" --generate-notes
+              gh release create $env:TAG @assets --title "$env:TAG" --generate-notes
             }
           }

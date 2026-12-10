@@ -1,22 +1,37 @@
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "windows")]
+use std::ffi::c_void;
+#[cfg(target_os = "windows")]
 use std::ptr::{null, null_mut};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, HWND};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+#[cfg(target_os = "windows")]
 use crate::ui::with_wide_null;
 
 pub const GITHUB_REPO: &str = "FabianDream/Clickr";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[cfg(target_os = "windows")]
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+#[cfg(target_os = "windows")]
 const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+#[cfg(target_os = "windows")]
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+#[cfg(target_os = "windows")]
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+#[cfg(target_os = "windows")]
 const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 2;
+#[cfg(target_os = "windows")]
 const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
+#[cfg(target_os = "windows")]
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+#[cfg(target_os = "windows")]
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +51,10 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+#[cfg(target_os = "windows")]
 struct DynamicLib(HMODULE);
 
+#[cfg(target_os = "windows")]
 impl DynamicLib {
     unsafe fn load(dll_name: &str) -> Option<Self> {
         let h = with_wide_null(dll_name, |ptr| LoadLibraryW(ptr));
@@ -49,6 +66,7 @@ impl DynamicLib {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for DynamicLib {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -59,21 +77,32 @@ impl Drop for DynamicLib {
     }
 }
 
+#[cfg(target_os = "windows")]
 type FnWinHttpCloseHandle = unsafe extern "system" fn(*mut c_void) -> i32;
+#[cfg(target_os = "windows")]
 type FnWinHttpOpen = unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> *mut c_void;
+#[cfg(target_os = "windows")]
 type FnWinHttpConnect = unsafe extern "system" fn(*mut c_void, *const u16, u16, u32) -> *mut c_void;
+#[cfg(target_os = "windows")]
 type FnWinHttpOpenRequest = unsafe extern "system" fn(*mut c_void, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> *mut c_void;
+#[cfg(target_os = "windows")]
 type FnWinHttpSetOption = unsafe extern "system" fn(*const c_void, u32, *const c_void, u32) -> i32;
+#[cfg(target_os = "windows")]
 type FnWinHttpSendRequest = unsafe extern "system" fn(*mut c_void, *const u16, u32, *const c_void, u32, u32, usize) -> i32;
+#[cfg(target_os = "windows")]
 type FnWinHttpReceiveResponse = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
+#[cfg(target_os = "windows")]
 type FnWinHttpQueryHeaders = unsafe extern "system" fn(*mut c_void, u32, *const u16, *mut c_void, *mut u32, *mut u32) -> i32;
+#[cfg(target_os = "windows")]
 type FnWinHttpReadData = unsafe extern "system" fn(*mut c_void, *mut c_void, u32, *mut u32) -> i32;
 
+#[cfg(target_os = "windows")]
 struct WinHttpHandle {
     handle: *mut c_void,
     close_fn: FnWinHttpCloseHandle,
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for WinHttpHandle {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -84,6 +113,7 @@ impl Drop for WinHttpHandle {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn parse_https_url(url: &str) -> Result<(&str, u16, &str), String> {
     let rest = url
         .strip_prefix("https://")
@@ -107,6 +137,7 @@ fn parse_https_url(url: &str) -> Result<(&str, u16, &str), String> {
 
 /// Download contents of a URL over HTTPS using dynamically loaded native WinHTTP,
 /// then unload `winhttp.dll` so network/TLS pages do not stay resident in RAM.
+#[cfg(target_os = "windows")]
 pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let (host, port, path) = parse_https_url(url)?;
 
@@ -243,6 +274,28 @@ pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Download contents of a URL over HTTPS on macOS using system `/usr/bin/curl`,
+/// avoiding any resident TLS/HTTP libraries in Clickr's own memory space.
+#[cfg(not(target_os = "windows"))]
+pub fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    if !url.starts_with("https://") {
+        return Err("Only HTTPS URLs are supported".to_string());
+    }
+    let output = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--max-time", "30", "-A", "Clickr-AutoUpdater", url])
+        .output()
+        .map_err(|e| format!("Failed to invoke curl: {}", e))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr.trim();
+        if msg.is_empty() {
+            return Err(format!("HTTP request failed ({})", output.status));
+        }
+        return Err(msg.to_string());
+    }
+    Ok(output.stdout)
+}
+
 /// Extract string value for a given key in flat/nested JSON without pulling in heavy parser crates.
 pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
     let bytes = json.as_bytes();
@@ -329,12 +382,29 @@ fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
 
 /// Find the browser download URL for an asset matching target_name.
 pub fn extract_asset_url(json: &str, target_name: &str) -> Option<String> {
-    let hay = json.as_bytes();
-    let needle = target_name.as_bytes();
-    let mut search_idx = 0;
+    let needle_bytes = target_name.as_bytes();
+    let mut scan = 0;
 
-    while let Some(abs_pos) = find_ascii_case_insensitive(hay, needle, search_idx) {
-        let window_start = floor_char_boundary(json, abs_pos.saturating_sub(1500));
+    // 1. Prefer an HTTPS `browser_download_url` whose URL directly contains the target asset name/extension.
+    while let Some(rel) = json[scan..].find("browser_download_url") {
+        let key_pos = scan + rel;
+        let window_start = floor_char_boundary(json, key_pos.saturating_sub(1));
+        let window_end = ceil_char_boundary(json, std::cmp::min(json.len(), key_pos + 512));
+        if let Some(url) = extract_json_string(&json[window_start..window_end], "browser_download_url") {
+            if url.starts_with("https://")
+                && find_ascii_case_insensitive(url.as_bytes(), needle_bytes, 0).is_some()
+            {
+                return Some(url);
+            }
+        }
+        scan = key_pos + "browser_download_url".len();
+    }
+
+    // 2. Fallback: find `target_name` and search forward within the same asset object before `browser_download_url`.
+    let hay = json.as_bytes();
+    let mut search_idx = 0;
+    while let Some(abs_pos) = find_ascii_case_insensitive(hay, needle_bytes, search_idx) {
+        let window_start = floor_char_boundary(json, abs_pos);
         let window_end = ceil_char_boundary(json, std::cmp::min(json.len(), abs_pos + 1500));
         let window = &json[window_start..window_end];
         if let Some(url) = extract_json_string(window, "browser_download_url") {
@@ -342,23 +412,35 @@ pub fn extract_asset_url(json: &str, target_name: &str) -> Option<String> {
                 return Some(url);
             }
         }
-        search_idx = abs_pos + needle.len();
+        search_idx = abs_pos + needle_bytes.len();
     }
     None
 }
 
-/// Parse release metadata from GitHub API response.
-pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
+/// Parse release metadata for a specific platform asset name (with fallback extension).
+pub fn parse_release_json_for_asset(json: &str, primary: &str, fallback: &str) -> Option<UpdateInfo> {
     let tag = extract_json_string(json, "tag_name")?;
     let version = tag.trim_start_matches(|c| c == 'v' || c == 'V').to_string();
-    let download_url = extract_asset_url(json, "Clickr.exe")
-        .or_else(|| extract_asset_url(json, ".exe"))?;
+    let download_url = extract_asset_url(json, primary)
+        .or_else(|| extract_asset_url(json, fallback))?;
 
     Some(UpdateInfo {
         tag,
         version,
         download_url,
     })
+}
+
+/// Parse release metadata from GitHub API response for the current platform.
+pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        parse_release_json_for_asset(json, "Clickr-macOS.zip", ".zip")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        parse_release_json_for_asset(json, "Clickr.exe", ".exe")
+    }
 }
 
 /// Parse version string into (major, minor, patch) components.
@@ -395,6 +477,41 @@ pub fn check_for_updates() -> Result<Option<UpdateInfo>, String> {
     }
 }
 
+/// Detect whether an executable path resides inside a macOS `.app/Contents/MacOS/<bin>` bundle.
+pub fn enclosing_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    if bundle_dir.extension()? == "app" {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Verify that a byte slice begins with a valid 64-bit or universal (fat) Mach-O header magic.
+pub fn is_valid_macho(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    let magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    matches!(
+        magic,
+        0xFEED_FACF // MH_MAGIC_64 (big-endian)
+            | 0xCFFA_EDFE // MH_CIGAM_64 (little-endian x86_64/arm64)
+            | 0xCAFE_BABE // FAT_MAGIC (universal)
+            | 0xBEBA_FECA // FAT_CIGAM
+            | 0xCAFE_BABF // FAT_MAGIC_64
+            | 0xBFBA_FECA // FAT_CIGAM_64
+    )
+}
+
 fn old_exe_path(current_exe: &Path) -> PathBuf {
     let mut os = current_exe.as_os_str().to_os_string();
     os.push(".old");
@@ -403,6 +520,7 @@ fn old_exe_path(current_exe: &Path) -> PathBuf {
 
 /// Download latest release binary, staging next to the running executable when writable
 /// (for an atomic same-volume swap) or falling back to the system temp directory.
+#[cfg(target_os = "windows")]
 pub fn download_update(url: &str) -> Result<PathBuf, String> {
     let bytes = http_get(url)?;
     if bytes.len() < 50_000 || bytes.get(0..2) != Some(b"MZ") {
@@ -426,6 +544,7 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
 }
 
 /// Replace a target executable path in-place with `new_binary_path`, backing up to `<exe>.old`.
+#[cfg(target_os = "windows")]
 fn replace_exe_in_place(current_exe: &Path, new_binary_path: &Path) -> Result<(), String> {
     let old_exe = old_exe_path(current_exe);
 
@@ -451,6 +570,7 @@ fn replace_exe_in_place(current_exe: &Path, new_binary_path: &Path) -> Result<()
 }
 
 /// Perform in-place binary swap on Windows and relaunch the exact updated executable.
+#[cfg(target_os = "windows")]
 pub fn apply_update(new_binary_path: &Path) -> Result<(), String> {
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to locate current executable path: {}", e))?;
@@ -503,6 +623,7 @@ pub fn apply_update(new_binary_path: &Path) -> Result<(), String> {
 
 /// Remove any leftover `.old` backup file from a previous update.
 /// Retries briefly if the previous process is still releasing its file lock during relaunch.
+#[cfg(target_os = "windows")]
 pub fn cleanup_old_version() {
     if let Ok(current_exe) = std::env::current_exe() {
         let old_exe = old_exe_path(&current_exe);
@@ -518,6 +639,178 @@ pub fn cleanup_old_version() {
         }
     }
 }
+
+/// Download latest macOS `.zip` release archive to temporary storage.
+#[cfg(target_os = "macos")]
+pub fn download_update(url: &str) -> Result<PathBuf, String> {
+    let bytes = http_get(url)?;
+    if bytes.len() < 30_000 || bytes.get(0..4) != Some(b"PK\x03\x04") {
+        return Err("Downloaded macOS update archive appears invalid or incomplete".to_string());
+    }
+    let temp_zip = std::env::temp_dir().join("clickr_update.zip");
+    std::fs::write(&temp_zip, &bytes)
+        .map_err(|e| format!("Failed to write update archive to temporary storage: {}", e))?;
+    Ok(temp_zip)
+}
+
+#[cfg(target_os = "macos")]
+fn find_app_in_dir(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join("Clickr.app");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("app") {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Extract downloaded macOS update archive, verify Mach-O binary, swap `.app` bundle
+/// (or standalone binary), and relaunch Clickr.
+#[cfg(target_os = "macos")]
+pub fn apply_update(zip_path: &Path) -> Result<(), String> {
+    let stage_dir = std::env::temp_dir().join("clickr_update_stage");
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    std::fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("Failed to create update staging directory: {}", e))?;
+
+    let extract_status = std::process::Command::new("/usr/bin/ditto")
+        .arg("-x")
+        .arg("-k")
+        .arg(zip_path)
+        .arg(&stage_dir)
+        .status()
+        .map_err(|e| format!("Failed to launch ditto for extraction: {}", e))?;
+
+    if !extract_status.success() {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+        return Err("Failed to extract macOS update archive".to_string());
+    }
+
+    let staged_app = find_app_in_dir(&stage_dir).ok_or_else(|| {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+        "Update archive did not contain Clickr.app".to_string()
+    })?;
+
+    let staged_bin = staged_app.join("Contents").join("MacOS").join("Clickr");
+    let bin_bytes = std::fs::read(&staged_bin).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+        format!("Failed to read extracted binary: {}", e)
+    })?;
+
+    if bin_bytes.len() < 30_000 || !is_valid_macho(&bin_bytes) {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+        return Err("Extracted macOS binary is invalid".to_string());
+    }
+
+    let current_exe = std::env::current_exe().map_err(|e| {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+        format!("Failed to locate current executable path: {}", e)
+    })?;
+
+    if let Some(current_bundle) = enclosing_app_bundle(&current_exe) {
+        let old_bundle = old_exe_path(&current_bundle);
+        let _ = std::fs::remove_dir_all(&old_bundle);
+
+        std::fs::rename(&current_bundle, &old_bundle).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            let _ = std::fs::remove_file(zip_path);
+            format!("Failed to move running app bundle to backup: {}", e)
+        })?;
+
+        if std::fs::rename(&staged_app, &current_bundle).is_err() {
+            let copy_status = std::process::Command::new("/usr/bin/ditto")
+                .arg(&staged_app)
+                .arg(&current_bundle)
+                .status();
+            let copied = copy_status.map(|s| s.success()).unwrap_or(false);
+            if !copied {
+                let _ = std::fs::rename(&old_bundle, &current_bundle);
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                let _ = std::fs::remove_file(zip_path);
+                return Err("Failed to install updated Clickr.app".to_string());
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+
+        let open_status = std::process::Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(&current_bundle)
+            .status()
+            .map_err(|e| format!("Failed to relaunch Clickr.app: {}", e))?;
+        if !open_status.success() {
+            return Err("Failed to restart Clickr.app after update".to_string());
+        }
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        let old_exe = old_exe_path(&current_exe);
+        let _ = std::fs::remove_file(&old_exe);
+
+        std::fs::rename(&current_exe, &old_exe).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            let _ = std::fs::remove_file(zip_path);
+            format!("Failed to move running binary to backup: {}", e)
+        })?;
+
+        if std::fs::rename(&staged_bin, &current_exe).is_err() {
+            if let Err(copy_err) = std::fs::copy(&staged_bin, &current_exe) {
+                let _ = std::fs::rename(&old_exe, &current_exe);
+                let _ = std::fs::remove_dir_all(&stage_dir);
+                let _ = std::fs::remove_file(zip_path);
+                return Err(format!("Failed to install new binary: {}", copy_err));
+            }
+        }
+        if let Ok(meta) = std::fs::metadata(&current_exe) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&current_exe, perms);
+        }
+
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let _ = std::fs::remove_file(zip_path);
+
+        let mut cmd = std::process::Command::new(&current_exe);
+        if let Some(dir) = current_exe.parent() {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to restart Clickr after update: {}", e))?;
+    }
+
+    Ok(())
+}
+
+/// Remove any leftover `.old` bundle or binary backup from a previous update.
+#[cfg(target_os = "macos")]
+pub fn cleanup_old_version() {
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(bundle) = enclosing_app_bundle(&current_exe) {
+            let old_bundle = old_exe_path(&bundle);
+            if old_bundle.exists() {
+                let _ = std::fs::remove_dir_all(&old_bundle);
+            }
+        }
+        let old_exe = old_exe_path(&current_exe);
+        if old_exe.exists() {
+            let _ = std::fs::remove_file(&old_exe);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn cleanup_old_version() {}
 
 #[cfg(test)]
 mod tests {
@@ -581,6 +874,45 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_release_json_windows_and_macos() {
+        let json = r#"{
+            "tag_name": "v1.2.0",
+            "assets": [
+                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr.exe"},
+                {"name": "Clickr-macOS.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-macOS.zip"}
+            ]
+        }"#;
+        let win = parse_release_json_for_asset(json, "Clickr.exe", ".exe").unwrap();
+        assert_eq!(win.tag, "v1.2.0");
+        assert_eq!(win.version, "1.2.0");
+        assert!(win.download_url.ends_with("Clickr.exe"));
+
+        let mac = parse_release_json_for_asset(json, "Clickr-macOS.zip", ".zip").unwrap();
+        assert_eq!(mac.tag, "v1.2.0");
+        assert_eq!(mac.version, "1.2.0");
+        assert!(mac.download_url.ends_with("Clickr-macOS.zip"));
+    }
+
+    #[test]
+    fn test_enclosing_app_bundle() {
+        let app_exe = Path::new("/Applications/Clickr.app/Contents/MacOS/Clickr");
+        assert_eq!(
+            enclosing_app_bundle(app_exe).as_deref(),
+            Some(Path::new("/Applications/Clickr.app"))
+        );
+        assert!(enclosing_app_bundle(Path::new("/usr/local/bin/clickr")).is_none());
+    }
+
+    #[test]
+    fn test_is_valid_macho() {
+        assert!(is_valid_macho(&[0xCF, 0xFA, 0xED, 0xFE, 0, 0])); // little-endian 64-bit Mach-O
+        assert!(is_valid_macho(&[0xCA, 0xFE, 0xBA, 0xBE, 0, 0])); // universal fat binary
+        assert!(!is_valid_macho(b"MZ\x90\x00"));
+        assert!(!is_valid_macho(&[1, 2]));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
     fn test_replace_exe_in_place_custom_path_and_name() {
         let test_dir = std::env::temp_dir().join("clickr_updater_replace_test");
         let _ = std::fs::remove_dir_all(&test_dir);
@@ -601,10 +933,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Requires live network access and depends on latest remote GitHub release"]
     fn test_live_check_for_updates() {
         let update = check_for_updates().expect("GitHub update check query failed");
-        // Because CARGO_PKG_VERSION is 1.1.5 and latest remote release on GitHub is v1.1.4,
-        // Clickr correctly identifies that it is already up to date!
-        assert!(update.is_none(), "Expected no update because 1.1.5 is newer than GitHub's latest v1.1.4");
+        assert!(update.is_none(), "Expected no update because local version is newer than remote");
     }
 }

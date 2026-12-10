@@ -1,19 +1,27 @@
-use std::ffi::c_void;
-use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::ffi::c_void;
+#[cfg(target_os = "windows")]
+use std::ptr::null;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, WAIT_OBJECT_0};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::{
     SetEvent, SetWaitableTimer, WaitForMultipleObjects, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
     INFINITE, TIMER_ALL_ACCESS,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetCursorPos, GetForegroundWindow, PostMessageW, SetCursorPos, WindowFromPoint,
     GA_ROOT,
 };
 
+#[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateEventW(
@@ -30,6 +38,7 @@ extern "system" {
     ) -> HANDLE;
 }
 
+#[cfg(target_os = "windows")]
 #[link(name = "winmm")]
 extern "system" {
     fn timeBeginPeriod(uPeriod: u32) -> u32;
@@ -38,8 +47,10 @@ extern "system" {
 
 /// RAII guard that requests 1ms Windows timer resolution upon creation
 /// and guarantees timeEndPeriod(1) is called when the worker exits.
+#[cfg(target_os = "windows")]
 pub struct TimerResolutionGuard;
 
+#[cfg(target_os = "windows")]
 impl TimerResolutionGuard {
     pub fn new() -> Self {
         unsafe {
@@ -49,11 +60,22 @@ impl TimerResolutionGuard {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for TimerResolutionGuard {
     fn drop(&mut self) {
         unsafe {
             timeEndPeriod(1);
         }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct TimerResolutionGuard;
+
+#[cfg(not(target_os = "windows"))]
+impl TimerResolutionGuard {
+    pub fn new() -> Self {
+        Self
     }
 }
 
@@ -121,6 +143,7 @@ pub enum TriggerMode {
 }
 
 pub static PHYSICAL_MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+pub static APP_IS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub fn is_physical_mouse_down() -> bool {
     PHYSICAL_MOUSE_DOWN.load(Ordering::Acquire)
@@ -164,11 +187,15 @@ pub struct ClickerConfig {
     pub amount: u64,
 }
 
+#[cfg(target_os = "windows")]
 struct OwnedHandle(HANDLE);
 
+#[cfg(target_os = "windows")]
 unsafe impl Send for OwnedHandle {}
+#[cfg(target_os = "windows")]
 unsafe impl Sync for OwnedHandle {}
 
+#[cfg(target_os = "windows")]
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -180,11 +207,13 @@ impl Drop for OwnedHandle {
 }
 
 /// High-resolution Win32 waitable timer with automatic fallback on older Windows versions.
+#[cfg(target_os = "windows")]
 pub struct WaitableTimer {
     handle: OwnedHandle,
     is_high_res: bool,
 }
 
+#[cfg(target_os = "windows")]
 impl WaitableTimer {
     pub fn new() -> Self {
         let (handle, is_high_res) = unsafe {
@@ -216,12 +245,14 @@ impl WaitableTimer {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub struct WorkerSignal {
     pub running: AtomicBool,
     stop_event: OwnedHandle,
     wake_event: OwnedHandle,
 }
 
+#[cfg(target_os = "windows")]
 impl WorkerSignal {
     pub fn new() -> Self {
         let stop_event = unsafe { CreateEventW(null(), 1, 0, null()) };
@@ -294,6 +325,103 @@ impl WorkerSignal {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub struct WaitableTimer {
+    is_high_res: bool,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl WaitableTimer {
+    pub fn new() -> Self {
+        Self { is_high_res: true }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub struct WorkerSignal {
+    pub running: AtomicBool,
+    state: std::sync::Mutex<u64>,
+    cvar: std::sync::Condvar,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl WorkerSignal {
+    pub fn new() -> Self {
+        Self {
+            running: AtomicBool::new(true),
+            state: std::sync::Mutex::new(0),
+            cvar: std::sync::Condvar::new(),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        if let Ok(mut seq) = self.state.lock() {
+            *seq = seq.wrapping_add(1);
+            self.cvar.notify_all();
+        }
+    }
+
+    /// Wake any thread waiting on this signal (e.g. physical mouse state change).
+    pub fn notify(&self) {
+        if let Ok(mut seq) = self.state.lock() {
+            *seq = seq.wrapping_add(1);
+            self.cvar.notify_all();
+        }
+    }
+
+    fn wait_for_timer_or_wake(&self, duration: Duration, _timer: Option<&WaitableTimer>) -> bool {
+        if !self.running.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Ok(guard) = self.state.lock() {
+            if !self.running.load(Ordering::Acquire) {
+                return false;
+            }
+            let _ = self.cvar.wait_timeout(guard, duration);
+        } else {
+            std::thread::sleep(duration);
+        }
+        self.running.load(Ordering::Acquire)
+    }
+
+    fn wait_for_stop_or_timeout(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        while self.running.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            let remaining = deadline - now;
+            if let Ok(guard) = self.state.lock() {
+                if !self.running.load(Ordering::Acquire) {
+                    return false;
+                }
+                let _ = self.cvar.wait_timeout(guard, remaining);
+            } else {
+                std::thread::sleep(remaining);
+                return self.running.load(Ordering::Acquire);
+            }
+        }
+        false
+    }
+
+    fn wait_while_paused(&self) -> bool {
+        if !self.running.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Ok(guard) = self.state.lock() {
+            if !self.running.load(Ordering::Acquire) || is_physical_mouse_down() {
+                return self.running.load(Ordering::Acquire);
+            }
+            let _ = self.cvar.wait_timeout(guard, Duration::from_millis(50));
+        } else {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        self.running.load(Ordering::Acquire)
+    }
+}
+
 /// Calculate the delay duration based on the selected mode and parameters.
 /// Strictly enforces a safe maximum of 100 CPS (minimum 10 ms interval) to prevent
 /// message queue exhaustion, UI freezing, and application crashes on Windows.
@@ -351,6 +479,7 @@ pub fn calculate_key_hold_duration(interval: Duration) -> Duration {
 }
 
 /// Helper to construct a KEYBDINPUT with hardware scan code and appropriate flags.
+#[cfg(target_os = "windows")]
 pub fn create_keyboard_input(vk: u16, is_up: bool) -> INPUT {
     unsafe {
         let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16;
@@ -381,6 +510,7 @@ pub fn create_keyboard_input(vk: u16, is_up: bool) -> INPUT {
     }
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn make_mouse_input(flags: u32) -> INPUT {
     INPUT {
@@ -398,6 +528,7 @@ fn make_mouse_input(flags: u32) -> INPUT {
     }
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn mouse_button_flags(btn: MouseButton) -> (u32, u32) {
     match btn {
@@ -407,6 +538,7 @@ fn mouse_button_flags(btn: MouseButton) -> (u32, u32) {
     }
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn send_inputs(inputs: &[INPUT]) {
     unsafe {
@@ -414,7 +546,16 @@ fn send_inputs(inputs: &[INPUT]) {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[inline]
+fn move_cursor_to(x: i32, y: i32) {
+    unsafe {
+        SetCursorPos(x, y);
+    }
+}
+
 /// Press a target mouse button or keyboard key down (used for Hold click type).
+#[cfg(target_os = "windows")]
 pub fn press_target_down(target: ClickTarget) {
     let input = match target {
         ClickTarget::Mouse(btn, _) => make_mouse_input(mouse_button_flags(btn).0),
@@ -424,6 +565,7 @@ pub fn press_target_down(target: ClickTarget) {
 }
 
 /// Release a target mouse button or keyboard key up (used for Hold click type).
+#[cfg(target_os = "windows")]
 pub fn release_target(target: ClickTarget) {
     let input = match target {
         ClickTarget::Mouse(btn, _) => make_mouse_input(mouse_button_flags(btn).1),
@@ -442,6 +584,7 @@ pub fn simulate_click_with_hold(target: ClickTarget, hold_duration: Duration) {
     simulate_click_responsive(target, hold_duration, None);
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn wait_responsive(
     duration: Duration,
@@ -456,6 +599,22 @@ fn wait_responsive(
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+#[inline]
+fn wait_responsive(
+    duration: Duration,
+    signal: Option<&WorkerSignal>,
+    _timer: Option<&WaitableTimer>,
+) -> bool {
+    if let Some(sig) = signal {
+        sig.wait_for_stop_or_timeout(duration)
+    } else {
+        std::thread::sleep(duration);
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[inline]
 fn send_key_press_and_release(
     down: &INPUT,
@@ -471,6 +630,7 @@ fn send_key_press_and_release(
     send_inputs(std::slice::from_ref(up));
 }
 
+#[cfg(target_os = "windows")]
 pub fn simulate_keyboard_click_precomputed(
     down: INPUT,
     up: INPUT,
@@ -496,6 +656,7 @@ pub fn simulate_keyboard_click_precomputed(
     }
 }
 
+#[cfg(target_os = "windows")]
 #[inline]
 fn simulate_mouse_click_precomputed(
     inputs: &[INPUT; 2],
@@ -522,6 +683,7 @@ fn simulate_mouse_click_precomputed(
 }
 
 /// Simulate click with adaptive down-to-up hold delay and responsive cancellation on worker stop.
+#[cfg(target_os = "windows")]
 pub fn simulate_click_responsive(
     target: ClickTarget,
     hold_duration: Duration,
@@ -541,9 +703,272 @@ pub fn simulate_click_responsive(
     }
 }
 
+#[cfg(target_os = "macos")]
+struct EventSourceGuard(crate::macos::cg::CGEventSourceRef);
+
+#[cfg(target_os = "macos")]
+impl EventSourceGuard {
+    fn new() -> Self {
+        let src = unsafe {
+            crate::macos::cg::CGEventSourceCreate(
+                crate::macos::cg::K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE,
+            )
+        };
+        Self(src)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for EventSourceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                crate::macos::cg::CFRelease(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn move_cursor_to(x: i32, y: i32) {
+    unsafe {
+        crate::macos::cg::CGWarpMouseCursorPosition(crate::macos::cg::CGPoint {
+            x: x as f64,
+            y: y as f64,
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn mac_mouse_params(
+    btn: MouseButton,
+) -> (
+    crate::macos::cg::CGEventType,
+    crate::macos::cg::CGEventType,
+    crate::macos::cg::CGMouseButton,
+) {
+    use crate::macos::cg::*;
+    match btn {
+        MouseButton::Left => (
+            K_CG_EVENT_LEFT_MOUSE_DOWN,
+            K_CG_EVENT_LEFT_MOUSE_UP,
+            K_CG_MOUSE_BUTTON_LEFT,
+        ),
+        MouseButton::Right => (
+            K_CG_EVENT_RIGHT_MOUSE_DOWN,
+            K_CG_EVENT_RIGHT_MOUSE_UP,
+            K_CG_MOUSE_BUTTON_RIGHT,
+        ),
+        MouseButton::Middle => (
+            K_CG_EVENT_OTHER_MOUSE_DOWN,
+            K_CG_EVENT_OTHER_MOUSE_UP,
+            K_CG_MOUSE_BUTTON_CENTER,
+        ),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+unsafe fn post_mac_mouse_event(
+    source: crate::macos::cg::CGEventSourceRef,
+    ev_type: crate::macos::cg::CGEventType,
+    pt: crate::macos::cg::CGPoint,
+    cg_btn: crate::macos::cg::CGMouseButton,
+    click_state: i64,
+) {
+    use crate::macos::cg::*;
+    let ev = CGEventCreateMouseEvent(source, ev_type, pt, cg_btn);
+    if !ev.is_null() {
+        CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, click_state);
+        CGEventSetIntegerValueField(ev, K_CG_EVENT_SOURCE_USER_DATA, CLICKR_EVENT_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, ev);
+        CFRelease(ev);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+unsafe fn post_mac_key_event(
+    source: crate::macos::cg::CGEventSourceRef,
+    cg_key: u16,
+    is_down: bool,
+) {
+    use crate::macos::cg::*;
+    let ev = CGEventCreateKeyboardEvent(source, cg_key, is_down);
+    if !ev.is_null() {
+        CGEventSetIntegerValueField(ev, K_CG_EVENT_SOURCE_USER_DATA, CLICKR_EVENT_MAGIC);
+        CGEventPost(K_CG_HID_EVENT_TAP, ev);
+        CFRelease(ev);
+    }
+}
+
+/// Press a target mouse button or keyboard key down (used for Hold click type).
+#[cfg(target_os = "macos")]
+pub fn press_target_down(target: ClickTarget) {
+    let source = EventSourceGuard::new();
+    match target {
+        ClickTarget::Mouse(btn, _) => {
+            let (down_type, _, cg_btn) = mac_mouse_params(btn);
+            let pt = crate::macos::cg::current_cursor_location();
+            unsafe {
+                post_mac_mouse_event(source.0, down_type, pt, cg_btn, 1);
+            }
+        }
+        ClickTarget::Keyboard(vk, _) => {
+            if let Some(cg_key) = crate::keys::vk_to_cg_keycode(vk) {
+                unsafe {
+                    post_mac_key_event(source.0, cg_key, true);
+                }
+            }
+        }
+    }
+}
+
+/// Release a target mouse button or keyboard key up (used for Hold click type).
+#[cfg(target_os = "macos")]
+pub fn release_target(target: ClickTarget) {
+    let source = EventSourceGuard::new();
+    match target {
+        ClickTarget::Mouse(btn, _) => {
+            let (_, up_type, cg_btn) = mac_mouse_params(btn);
+            let pt = crate::macos::cg::current_cursor_location();
+            unsafe {
+                post_mac_mouse_event(source.0, up_type, pt, cg_btn, 1);
+            }
+        }
+        ClickTarget::Keyboard(vk, _) => {
+            if let Some(cg_key) = crate::keys::vk_to_cg_keycode(vk) {
+                unsafe {
+                    post_mac_key_event(source.0, cg_key, false);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn simulate_mouse_click_mac(
+    source: crate::macos::cg::CGEventSourceRef,
+    btn: MouseButton,
+    click_type: ClickType,
+    location: MouseLocation,
+    signal: Option<&WorkerSignal>,
+) {
+    let (down_type, up_type, cg_btn) = mac_mouse_params(btn);
+    let pt = match location {
+        MouseLocation::Specific(x, y) => crate::macos::cg::CGPoint {
+            x: x as f64,
+            y: y as f64,
+        },
+        MouseLocation::Current => crate::macos::cg::current_cursor_location(),
+    };
+    unsafe {
+        match click_type {
+            ClickType::Single => {
+                post_mac_mouse_event(source, down_type, pt, cg_btn, 1);
+                post_mac_mouse_event(source, up_type, pt, cg_btn, 1);
+            }
+            ClickType::Double => {
+                post_mac_mouse_event(source, down_type, pt, cg_btn, 1);
+                post_mac_mouse_event(source, up_type, pt, cg_btn, 1);
+                if !wait_responsive(Duration::from_millis(15), signal, None) {
+                    return;
+                }
+                post_mac_mouse_event(source, down_type, pt, cg_btn, 2);
+                post_mac_mouse_event(source, up_type, pt, cg_btn, 2);
+            }
+            ClickType::Hold => {
+                post_mac_mouse_event(source, down_type, pt, cg_btn, 1);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn simulate_keyboard_click_mac(
+    source: crate::macos::cg::CGEventSourceRef,
+    cg_key: u16,
+    click_type: ClickType,
+    hold_duration: Duration,
+    signal: Option<&WorkerSignal>,
+) {
+    unsafe {
+        match click_type {
+            ClickType::Single => {
+                post_mac_key_event(source, cg_key, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_mac_key_event(source, cg_key, false);
+            }
+            ClickType::Double => {
+                post_mac_key_event(source, cg_key, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_mac_key_event(source, cg_key, false);
+                if !wait_responsive(Duration::from_millis(15), signal, None) {
+                    return;
+                }
+                post_mac_key_event(source, cg_key, true);
+                if hold_duration > Duration::ZERO {
+                    let _ = wait_responsive(hold_duration, signal, None);
+                }
+                post_mac_key_event(source, cg_key, false);
+            }
+            ClickType::Hold => {
+                post_mac_key_event(source, cg_key, true);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn simulate_click_responsive(
+    target: ClickTarget,
+    hold_duration: Duration,
+    signal: Option<&WorkerSignal>,
+) {
+    let source = EventSourceGuard::new();
+    match target {
+        ClickTarget::Mouse(btn, click_type) => {
+            simulate_mouse_click_mac(source.0, btn, click_type, MouseLocation::Current, signal);
+        }
+        ClickTarget::Keyboard(vk, click_type) => {
+            if let Some(cg_key) = crate::keys::vk_to_cg_keycode(vk) {
+                simulate_keyboard_click_mac(source.0, cg_key, click_type, hold_duration, signal);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[inline]
+fn move_cursor_to(_x: i32, _y: i32) {}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn press_target_down(_target: ClickTarget) {}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn release_target(_target: ClickTarget) {}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn simulate_click_responsive(
+    _target: ClickTarget,
+    hold_duration: Duration,
+    signal: Option<&WorkerSignal>,
+) {
+    if hold_duration > Duration::ZERO {
+        let _ = wait_responsive(hold_duration, signal, None);
+    }
+}
+
 /// Background worker loop that executes clicks with per-click drift compensation
 /// and a low-CPU hybrid wait (high-resolution waitable timer + microsecond spin-wait).
 /// Halts immediately when signaled without waiting for the sleep duration to expire.
+#[cfg(target_os = "windows")]
 pub fn run_worker_loop(
     hwnd_raw: isize,
     signal: Arc<WorkerSignal>,
@@ -597,6 +1022,48 @@ pub fn run_worker_loop(
     });
 }
 
+#[cfg(target_os = "macos")]
+pub fn run_worker_loop(
+    hwnd_raw: isize,
+    signal: Arc<WorkerSignal>,
+    config: ClickerConfig,
+) {
+    let hold_duration = calculate_key_hold_duration(config.interval);
+    let sig = signal.clone();
+    let location = config.location;
+    let source = EventSourceGuard::new();
+
+    enum PrecomputedMac {
+        Mouse(MouseButton, ClickType),
+        Keyboard(u16, ClickType),
+        HoldOnly,
+    }
+
+    let precomputed = match config.target {
+        ClickTarget::Mouse(_, ClickType::Hold) | ClickTarget::Keyboard(_, ClickType::Hold) => {
+            PrecomputedMac::HoldOnly
+        }
+        ClickTarget::Mouse(btn, click_type) => PrecomputedMac::Mouse(btn, click_type),
+        ClickTarget::Keyboard(vk, click_type) => match crate::keys::vk_to_cg_keycode(vk) {
+            Some(cg_key) => PrecomputedMac::Keyboard(cg_key, click_type),
+            None => PrecomputedMac::HoldOnly,
+        },
+    };
+
+    run_worker_loop_internal_with_timer(hwnd_raw, signal, config, move |_, _| {
+        match precomputed {
+            PrecomputedMac::Mouse(btn, click_type) => {
+                simulate_mouse_click_mac(source.0, btn, click_type, location, Some(&sig));
+            }
+            PrecomputedMac::Keyboard(cg_key, click_type) => {
+                simulate_keyboard_click_mac(source.0, cg_key, click_type, hold_duration, Some(&sig));
+            }
+            PrecomputedMac::HoldOnly => {}
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
 #[inline]
 fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
     signal.stop();
@@ -607,6 +1074,24 @@ fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[inline]
+fn notify_ui_stopped(hwnd_raw: isize, signal: &WorkerSignal) {
+    signal.stop();
+    if hwnd_raw != 0 {
+        crate::macos::cg::dispatch_to_main(|| {
+            crate::macos::app::handle_worker_stopped();
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[inline]
+fn notify_ui_stopped(_hwnd_raw: isize, signal: &WorkerSignal) {
+    signal.stop();
+}
+
+#[cfg(target_os = "windows")]
 #[inline]
 fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
     if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
@@ -619,6 +1104,37 @@ fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &C
     false
 }
 
+#[cfg(target_os = "macos")]
+#[inline]
+fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
+    if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
+        if let Some(cg_key) = crate::keys::vk_to_cg_keycode(config.hotkey as u16) {
+            let key_down = unsafe {
+                crate::macos::cg::CGEventSourceKeyState(
+                    crate::macos::cg::K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE,
+                    cg_key,
+                )
+            };
+            if !key_down {
+                notify_ui_stopped(hwnd_raw, signal);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[inline]
+fn check_hold_hotkey_released(hwnd_raw: isize, signal: &WorkerSignal, config: &ClickerConfig) -> bool {
+    if config.trigger_mode == TriggerMode::Hold && config.hotkey > 0 {
+        notify_ui_stopped(hwnd_raw, signal);
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
 #[inline]
 fn should_skip_self_click(hwnd_raw: isize, config: &ClickerConfig) -> bool {
     if hwnd_raw == 0 {
@@ -655,6 +1171,43 @@ fn should_skip_self_click(hwnd_raw: isize, config: &ClickerConfig) -> bool {
             foreground == target_hwnd || GetAncestor(foreground, GA_ROOT) == target_hwnd
         },
     }
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn should_skip_self_click(hwnd_raw: isize, config: &ClickerConfig) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    match config.target {
+        ClickTarget::Mouse(_, _) => {
+            let (px, py) = match config.location {
+                MouseLocation::Specific(x, y) => (x as f64, y as f64),
+                MouseLocation::Current => {
+                    let pt = crate::macos::cg::current_cursor_location();
+                    (pt.x, pt.y)
+                }
+            };
+
+            let left = WINDOW_RECT_LEFT.load(Ordering::Relaxed) as f64;
+            let top = WINDOW_RECT_TOP.load(Ordering::Relaxed) as f64;
+            let right = WINDOW_RECT_RIGHT.load(Ordering::Relaxed) as f64;
+            let bottom = WINDOW_RECT_BOTTOM.load(Ordering::Relaxed) as f64;
+
+            if px >= left && px < right && py >= top && py < bottom {
+                crate::macos::cg::is_clickr_topmost_at_point(px, py)
+            } else {
+                false
+            }
+        }
+        ClickTarget::Keyboard(_, _) => APP_IS_ACTIVE.load(Ordering::Acquire),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[inline]
+fn should_skip_self_click(_hwnd_raw: isize, _config: &ClickerConfig) -> bool {
+    false
 }
 
 /// Internal loop implementation accepting a click callback, enabling precise unit testing
@@ -724,9 +1277,7 @@ fn run_worker_loop_internal_with_timer<F: FnMut(ClickTarget, &WaitableTimer)>(
     // Immediately press down target if Hold click type and NOT in HoldMouse mode
     if is_hold && config.trigger_mode != TriggerMode::HoldMouse {
         if let MouseLocation::Specific(x, y) = config.location {
-            unsafe {
-                SetCursorPos(x, y);
-            }
+            move_cursor_to(x, y);
         }
         release_guard.press();
     }
@@ -762,9 +1313,7 @@ fn run_worker_loop_internal_with_timer<F: FnMut(ClickTarget, &WaitableTimer)>(
 
         // Enforce mouse position before evaluating target window and clicking
         if let MouseLocation::Specific(x, y) = config.location {
-            unsafe {
-                SetCursorPos(x, y);
-            }
+            move_cursor_to(x, y);
         }
 
         if !should_skip_self_click(hwnd_raw, &config) {
@@ -1075,6 +1624,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn test_cpu_usage_under_1_percent() {
         use windows_sys::Win32::System::Threading::GetCurrentThread;
@@ -1203,7 +1753,7 @@ mod tests {
 
         let signal2 = Arc::new(WorkerSignal::new());
         let config_kbd = ClickerConfig {
-            target: ClickTarget::Keyboard(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE, ClickType::Hold),
+            target: ClickTarget::Keyboard(crate::keys::VK_SPACE, ClickType::Hold),
             location: MouseLocation::Current,
             trigger_mode: TriggerMode::Toggle,
             hotkey: 0,
@@ -1216,7 +1766,7 @@ mod tests {
             kbd_targets.push(t);
         });
         assert_eq!(kbd_targets.len(), 2);
-        assert_eq!(kbd_targets[0], ClickTarget::Keyboard(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SPACE, ClickType::Hold));
+        assert_eq!(kbd_targets[0], ClickTarget::Keyboard(crate::keys::VK_SPACE, ClickType::Hold));
     }
 
     #[test]
@@ -1346,6 +1896,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn test_create_keyboard_input_hardware_scancode_and_flags() {
         unsafe {
@@ -1389,7 +1940,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let start = Instant::now();
             simulate_click_responsive(
-                ClickTarget::Keyboard(VK_SPACE, ClickType::Single),
+                ClickTarget::Keyboard(crate::keys::VK_SPACE, ClickType::Single),
                 Duration::from_millis(500),
                 Some(&sig_clone),
             );
