@@ -6,8 +6,8 @@ cd "$ROOT_DIR"
 
 VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/version\s*=\s*"([^"]+)"/\1/')"
 APP_DIR="Clickr.app"
-ZIP_NAME="Clickr-macOS.zip"
-DMG_NAME="Clickr-macOS.dmg"
+ZIP_NAME="Clickr.macos.zip"
+DMG_NAME="Clickr.macos.dmg"
 
 rm -rf "$APP_DIR" "$ZIP_NAME" "$DMG_NAME"
 

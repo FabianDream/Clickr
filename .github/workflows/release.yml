@@ -172,8 +172,8 @@ jobs:
         with:
           name: Clickr-macOS
           path: |
-            Clickr-macOS.zip
-            Clickr-macOS.dmg
+            Clickr.macos.zip
+            Clickr.macos.dmg
 
   build-linux:
     name: Build Linux Release
@@ -202,14 +202,14 @@ jobs:
 
       - name: Stage Linux asset
         run: |
-          cp target/release/clickr Clickr-Linux-x86_64
-          chmod +x Clickr-Linux-x86_64
+          cp target/release/clickr Clickr.linux-x86_64
+          chmod +x Clickr.linux-x86_64
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
           name: Clickr-Linux
-          path: Clickr-Linux-x86_64
+          path: Clickr.linux-x86_64
 
   publish:
     name: Publish GitHub Release
@@ -238,9 +238,9 @@ jobs:
         run: |
           $assets = @(
             "artifacts/Clickr.exe",
-            "artifacts/Clickr-macOS.dmg",
-            "artifacts/Clickr-macOS.zip",
-            "artifacts/Clickr-Linux-x86_64"
+            "artifacts/Clickr.linux-x86_64",
+            "artifacts/Clickr.macos.dmg",
+            "artifacts/Clickr.macos.zip"
           )
 
           $exists = gh release view $env:TAG --json id -q ".id" 2>$null

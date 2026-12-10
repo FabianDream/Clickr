@@ -30,7 +30,7 @@ A high-performance, ultra-lightweight native autoclicker for **Windows**, **macO
 Download `Clickr.exe` from Releases and run it directly—no installation required. Settings are stored in `%APPDATA%\Clickr\settings.ini`.
 
 ### macOS
-1. Download `Clickr-macOS.dmg` (or `Clickr-macOS.zip`) from Releases and drag `Clickr.app` into `/Applications`.
+1. Download `Clickr.macos.dmg` (or `Clickr.macos.zip`) from Releases and drag `Clickr.app` into `/Applications`.
 2. Because the app is ad-hoc signed, if macOS Gatekeeper blocks opening it, run once in Terminal:
    ```bash
    xattr -cr /Applications/Clickr.app
@@ -40,10 +40,10 @@ Download `Clickr.exe` from Releases and run it directly—no installation requir
 4. Settings are stored in `~/Library/Application Support/Clickr/settings.ini`.
 
 ### Linux (X11 / XWayland)
-1. Download `Clickr-Linux-x86_64` from Releases and make it executable:
+1. Download `Clickr.linux-x86_64` from Releases and make it executable:
    ```bash
-   chmod +x Clickr-Linux-x86_64
-   ./Clickr-Linux-x86_64
+   chmod +x Clickr.linux-x86_64
+   ./Clickr.linux-x86_64
    ```
 2. Requires an X11 or XWayland session (`$DISPLAY`) with standard X11 runtime libraries (`libx11`, `libxtst`, `libxi`, `libxft`, which are pre-installed on most desktop distros).
 3. Settings are stored in `~/.config/Clickr/settings.ini` (or `$XDG_CONFIG_HOME/Clickr/settings.ini`).

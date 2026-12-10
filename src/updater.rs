@@ -440,19 +440,19 @@ pub fn parse_release_json_for_asset(json: &str, primary: &str, fallback: &str) -
 pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
     #[cfg(target_os = "macos")]
     {
-        parse_release_json_for_asset(json, "Clickr-macOS.zip", ".zip")
+        parse_release_json_for_asset(json, "Clickr.macos.zip", ".zip")
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        parse_release_json_for_asset(json, "Clickr-Linux-x86_64", "-Linux-")
+        parse_release_json_for_asset(json, "Clickr.linux-x86_64", "linux")
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
-        parse_release_json_for_asset(json, "Clickr-Linux-aarch64", "-Linux-")
+        parse_release_json_for_asset(json, "Clickr.linux-aarch64", "linux")
     }
     #[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
-        parse_release_json_for_asset(json, "Clickr-Linux", "-Linux-")
+        parse_release_json_for_asset(json, "Clickr.linux", "linux")
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -968,37 +968,98 @@ mod tests {
     #[test]
     fn test_parse_release_json_windows_and_macos() {
         let json = r#"{
-            "tag_name": "v1.2.0",
+            "tag_name": "v1.5.1",
             "assets": [
-                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr.exe"},
-                {"name": "Clickr-macOS.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-macOS.zip"}
+                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.exe"},
+                {"name": "Clickr.macos.dmg", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.macos.dmg"},
+                {"name": "Clickr.macos.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.macos.zip"}
             ]
         }"#;
         let win = parse_release_json_for_asset(json, "Clickr.exe", ".exe").unwrap();
-        assert_eq!(win.tag, "v1.2.0");
-        assert_eq!(win.version, "1.2.0");
+        assert_eq!(win.tag, "v1.5.1");
+        assert_eq!(win.version, "1.5.1");
         assert!(win.download_url.ends_with("Clickr.exe"));
 
-        let mac = parse_release_json_for_asset(json, "Clickr-macOS.zip", ".zip").unwrap();
-        assert_eq!(mac.tag, "v1.2.0");
-        assert_eq!(mac.version, "1.2.0");
-        assert!(mac.download_url.ends_with("Clickr-macOS.zip"));
+        let mac = parse_release_json_for_asset(json, "Clickr.macos.zip", ".zip").unwrap();
+        assert_eq!(mac.tag, "v1.5.1");
+        assert_eq!(mac.version, "1.5.1");
+        assert!(mac.download_url.ends_with("Clickr.macos.zip"));
+
+        // Verify fallback matching still finds .zip when exact name differs
+        let mac_fallback = parse_release_json_for_asset(json, "Missing.zip", ".zip").unwrap();
+        assert!(mac_fallback.download_url.ends_with("Clickr.macos.zip"));
     }
 
     #[test]
     fn test_parse_release_json_linux() {
         let json = r#"{
-            "tag_name": "v1.2.0",
+            "tag_name": "v1.5.1",
             "assets": [
-                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr.exe"},
-                {"name": "Clickr-macOS.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-macOS.zip"},
-                {"name": "Clickr-Linux-x86_64", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.2.0/Clickr-Linux-x86_64"}
+                {"name": "Clickr.exe", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.exe"},
+                {"name": "Clickr.linux-x86_64", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.linux-x86_64"},
+                {"name": "Clickr.macos.dmg", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.macos.dmg"},
+                {"name": "Clickr.macos.zip", "browser_download_url": "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.macos.zip"}
             ]
         }"#;
-        let lin = parse_release_json_for_asset(json, "Clickr-Linux-x86_64", "-Linux-").unwrap();
-        assert_eq!(lin.tag, "v1.2.0");
-        assert_eq!(lin.version, "1.2.0");
-        assert!(lin.download_url.ends_with("Clickr-Linux-x86_64"));
+        let lin = parse_release_json_for_asset(json, "Clickr.linux-x86_64", "linux").unwrap();
+        assert_eq!(lin.tag, "v1.5.1");
+        assert_eq!(lin.version, "1.5.1");
+        assert!(lin.download_url.ends_with("Clickr.linux-x86_64"));
+
+        let lin_fallback = parse_release_json_for_asset(json, "Clickr.linux-unknown", "linux").unwrap();
+        assert!(lin_fallback.download_url.ends_with("Clickr.linux-x86_64"));
+    }
+
+    #[test]
+    fn test_legacy_v1_1_7_updater_matches_windows_exe_first() {
+        // Replicate the exact v1.0.0..v1.1.7 extract_asset_url logic, which sliced
+        // [abs_pos - 1500 .. abs_pos + 1500] and picked the first `browser_download_url`.
+        fn legacy_extract_asset_url(json: &str, target_name: &str) -> Option<String> {
+            let lower_json = json.to_ascii_lowercase();
+            let lower_target = target_name.to_ascii_lowercase();
+            let mut search_idx = 0;
+            while let Some(pos) = lower_json[search_idx..].find(&lower_target) {
+                let abs_pos = search_idx + pos;
+                let window_start = floor_char_boundary(json, abs_pos.saturating_sub(1500));
+                let window_end = ceil_char_boundary(json, std::cmp::min(json.len(), abs_pos + 1500));
+                let window = &json[window_start..window_end];
+                if let Some(url) = extract_json_string(window, "browser_download_url") {
+                    if url.starts_with("https://") {
+                        return Some(url);
+                    }
+                }
+                search_idx = abs_pos + lower_target.len();
+            }
+            None
+        }
+
+        // Realistic ~1400-byte GitHub asset metadata padding between `name` and `browser_download_url`
+        let uploader_meta = format!(
+            r#""label":"","uploader":{{"login":"github-actions[bot]","padding":"{}"}}"#,
+            "x".repeat(1320)
+        );
+        let asset_obj = |name: &str| -> String {
+            format!(
+                r#"{{"name":"{name}",{meta},"browser_download_url":"https://github.com/FabianDream/Clickr/releases/download/v1.5.1/{name}"}}"#,
+                name = name,
+                meta = uploader_meta
+            )
+        };
+
+        // GitHub sorts release assets alphabetically: Clickr.exe < Clickr.linux-x86_64 < Clickr.macos.dmg < Clickr.macos.zip
+        let json = format!(
+            r#"{{"tag_name":"v1.5.1","assets":[{},{},{},{}],"body":"Release notes"}}"#,
+            asset_obj("Clickr.exe"),
+            asset_obj("Clickr.linux-x86_64"),
+            asset_obj("Clickr.macos.dmg"),
+            asset_obj("Clickr.macos.zip"),
+        );
+
+        let url = legacy_extract_asset_url(&json, "Clickr.exe").unwrap();
+        assert_eq!(
+            url,
+            "https://github.com/FabianDream/Clickr/releases/download/v1.5.1/Clickr.exe"
+        );
     }
 
     #[test]
