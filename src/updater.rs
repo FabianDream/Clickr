@@ -767,6 +767,22 @@ pub fn apply_update(zip_path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&stage_dir);
         let _ = std::fs::remove_file(zip_path);
 
+        // Ad-hoc signed builds get a new cdhash on every update, leaving a dead
+        // "enabled" Accessibility entry in TCC. Reset it before relaunch so macOS
+        // prompts cleanly for the new binary.
+        if let Ok(sig) = std::process::Command::new("/usr/bin/codesign")
+            .arg("-dv")
+            .arg(&current_bundle)
+            .output()
+        {
+            let stderr = String::from_utf8_lossy(&sig.stderr);
+            if stderr.contains("Signature=adhoc") {
+                let _ = std::process::Command::new("/usr/bin/tccutil")
+                    .args(["reset", "Accessibility", "com.fabiandream.clickr"])
+                    .status();
+            }
+        }
+
         let open_status = std::process::Command::new("/usr/bin/open")
             .arg("-n")
             .arg(&current_bundle)

@@ -1339,15 +1339,22 @@ pub fn show_accessibility_alert() {
         msg_send!(
             alert,
             sel(b"setInformativeText:\0"),
-            ns_string("Clickr needs macOS Accessibility permission to simulate clicks/keystrokes and listen for your global hotkey.\n\nOpen System Settings → Privacy & Security → Accessibility and enable Clickr.") => Id
+            ns_string("Clickr needs macOS Accessibility permission to simulate clicks/keystrokes and listen for your global hotkey.\n\nOpen System Settings → Privacy & Security → Accessibility and enable Clickr.\n\nIf Clickr is already switched on but this keeps appearing (common after an update), click \"Fix Permission\". It removes the outdated entry so you can enable Clickr again.") => Id
             => ()
         );
         msg_send!(alert, sel(b"setAlertStyle:\0"), 0usize => usize => ());
         msg_send!(alert, sel(b"addButtonWithTitle:\0"), ns_string("Open System Settings") => Id => Id);
+        msg_send!(alert, sel(b"addButtonWithTitle:\0"), ns_string("Fix Permission") => Id => Id);
         msg_send!(alert, sel(b"addButtonWithTitle:\0"), ns_string("Cancel") => Id => Id);
         let resp: isize = msg_send!(alert, sel(b"runModal\0") => isize);
         msg_send!(alert, sel(b"release\0") => ());
         if resp == 1000 {
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                .spawn();
+        } else if resp == 1001 {
+            let _ = reset_accessibility_permission();
+            let _ = prompt_accessibility_permission();
             let _ = std::process::Command::new("/usr/bin/open")
                 .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                 .spawn();

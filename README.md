@@ -37,7 +37,14 @@ Download `Clickr.exe` from Releases and run it directly—no installation requir
    ```
 3. Grant **Accessibility** access so Clickr can listen for global hotkeys and simulate mouse/keyboard events:
    - **System Settings → Privacy & Security → Accessibility** → enable **Clickr**.
-4. Settings are stored in `~/Library/Application Support/Clickr/settings.ini`.
+4. **If Accessibility keeps prompting after an update:** Ad-hoc signed builds change their code identity on every release, leaving a stale "enabled" toggle in System Settings. Click **Fix Permission** in Clickr's alert dialog (or quit Clickr and run `tccutil reset Accessibility com.fabiandream.clickr` in Terminal), then re-enable Clickr in System Settings.
+5. Settings are stored in `~/Library/Application Support/Clickr/settings.ini`.
+
+> **Maintainer note (preserving macOS permissions across updates):** To give releases a stable signing identity so macOS keeps Accessibility permissions across updates, create a self-signed code-signing certificate **once** on a Mac (**Keychain Access → Certificate Assistant → Create a Certificate**, Certificate Type: **Code Signing**), export it as a `.p12`, and add two repository secrets in GitHub:
+> - `MACOS_CERT_P12` — base64-encoded `.p12` (`base64 -i cert.p12 | pbcopy`)
+> - `MACOS_CERT_PASSWORD` — the `.p12` export password
+>
+> Keep using the same certificate for future releases (switching certificates invalidates existing permissions once).
 
 ### Linux (X11 / XWayland)
 1. Download `Clickr.linux-x86_64` from Releases and make it executable:

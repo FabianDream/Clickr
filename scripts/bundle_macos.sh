@@ -71,8 +71,14 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "Ad-hoc signing ${APP_DIR}..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:--}"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "Ad-hoc signing ${APP_DIR} (macOS permissions will need re-granting after each update)..."
+else
+  echo "Signing ${APP_DIR} with identity: ${SIGN_IDENTITY}"
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" --identifier com.fabiandream.clickr "$APP_DIR"
+codesign -dv "$APP_DIR" 2>&1 | grep -E 'Identifier|Signature|Authority' || true
 
 echo "Packaging ${ZIP_NAME}..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_NAME"

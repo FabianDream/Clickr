@@ -365,3 +365,15 @@ pub fn prompt_accessibility_permission() -> bool {
         trusted
     }
 }
+
+pub const BUNDLE_ID: &str = "com.fabiandream.clickr";
+
+/// Clears Clickr's (possibly stale) Accessibility entry in TCC. Needed because ad-hoc
+/// signed builds get a new identity on every update, leaving a dead "enabled" toggle.
+pub fn reset_accessibility_permission() -> bool {
+    std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", "Accessibility", BUNDLE_ID])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
